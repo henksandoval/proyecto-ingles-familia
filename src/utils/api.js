@@ -37,4 +37,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getVerbs: (profileId) => request(`/api/verbs?profileId=${profileId}`),
+  createVerb: (payload) =>
+    request('/api/verbs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateVerb: (verbId, payload) =>
+    request(`/api/verbs/${verbId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  setVerbStatus: (profileId, verbId, status) =>
+    request(`/api/profiles/${profileId}/verbs/${verbId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    }),
 };

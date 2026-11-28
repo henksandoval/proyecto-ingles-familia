@@ -233,6 +233,176 @@ app.post('/api/profiles/:id/progress', requireAuth, async (req, res) => {
   }
 });
 
+// ==================== VERBS MATRIX API ====================
+app.get('/api/verbs', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.query.profileId) || 0;
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .query(`
+        SELECT
+          v.id,
+          v.base,
+          v.spanish,
+          v.third_person AS thirdPerson,
+          v.past,
+          v.participle,
+          v.gerund,
+          v.is_irregular AS isIrregular,
+          v.category,
+          v.icon,
+          v.image_url AS imageUrl,
+          v.rank_order AS rankOrder,
+          COALESCE(vp.status, N'learning') AS status
+        FROM dbo.verbs v
+        LEFT JOIN dbo.verb_progress vp
+          ON vp.verb_id = v.id AND vp.profile_id = @profileId
+        ORDER BY v.rank_order ASC, v.base ASC
+      `);
+
+    const verbs = result.recordset.map((r) => ({
+      ...r,
+      isIrregular: Boolean(r.isIrregular),
+    }));
+
+    res.json({ verbs, total: verbs.length });
+  } catch (err) {
+    console.error('Error fetching verbs:', err);
+    res.status(500).json({ error: 'No se pudieron cargar los verbos.' });
+  }
+});
+
+app.post('/api/verbs', requireAuth, async (req, res) => {
+  try {
+    const {
+      base,
+      spanish,
+      thirdPerson,
+      past,
+      participle,
+      gerund,
+      isIrregular,
+      category,
+      icon,
+      imageUrl,
+    } = req.body || {};
+
+    const cleanBase = typeof base === 'string' ? base.trim().toLowerCase().slice(0, 64) : '';
+    const cleanSpanish = typeof spanish === 'string' ? spanish.trim().slice(0, 160) : '';
+    if (!cleanBase || !cleanSpanish) {
+      return res.status(400).json({ error: 'El verbo base y su significado en español son obligatorios.' });
+    }
+
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('base', sql.NVarChar(64), cleanBase)
+      .input('spanish', sql.NVarChar(160), cleanSpanish)
+      .input('thirdPerson', sql.NVarChar(64), (thirdPerson || `${cleanBase}s`).trim().slice(0, 64))
+      .input('past', sql.NVarChar(64), (past || `${cleanBase}ed`).trim().slice(0, 64))
+      .input('participle', sql.NVarChar(64), (participle || past || `${cleanBase}ed`).trim().slice(0, 64))
+      .input('gerund', sql.NVarChar(64), (gerund || `${cleanBase}ing`).trim().slice(0, 64))
+      .input('isIrregular', sql.Bit, isIrregular ? 1 : 0)
+      .input('category', sql.NVarChar(40), (category || 'Personalizado').trim().slice(0, 40))
+      .input('icon', sql.NVarChar(16), (icon || '📘').trim().slice(0, 16))
+      .input('imageUrl', sql.NVarChar(500), imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
+      .query(`
+        INSERT INTO dbo.verbs (base, spanish, third_person, past, participle, gerund, is_irregular, category, icon, image_url, rank_order)
+        OUTPUT INSERTED.id, INSERTED.base, INSERTED.spanish, INSERTED.third_person AS thirdPerson,
+               INSERTED.past, INSERTED.participle, INSERTED.gerund, INSERTED.is_irregular AS isIrregular,
+               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl, INSERTED.rank_order AS rankOrder
+        VALUES (@base, @spanish, @thirdPerson, @past, @participle, @gerund, @isIrregular, @category, @icon, @imageUrl, 1000)
+      `);
+
+    res.status(201).json({
+      verb: { ...result.recordset[0], isIrregular: Boolean(result.recordset[0].isIrregular), status: 'learning' },
+    });
+  } catch (err) {
+    if (err.number === 2627 || err.number === 2601) {
+      return res.status(409).json({ error: 'Ese verbo ya existe en la tabla.' });
+    }
+    console.error('Error creating verb:', err);
+    res.status(500).json({ error: 'No se pudo guardar el verbo.' });
+  }
+});
+
+app.patch('/api/verbs/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'ID de verbo inválido.' });
+    }
+    const { spanish, icon, imageUrl, category } = req.body || {};
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('id', sql.Int, id)
+      .input('spanish', sql.NVarChar(160), typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null)
+      .input('icon', sql.NVarChar(16), typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null)
+      .input('imageUrl', sql.NVarChar(500), imageUrl === '' ? '' : imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
+      .input('category', sql.NVarChar(40), typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null)
+      .query(`
+        UPDATE dbo.verbs
+        SET spanish = COALESCE(@spanish, spanish),
+            icon = COALESCE(@icon, icon),
+            image_url = CASE WHEN @imageUrl IS NULL THEN image_url WHEN @imageUrl = N'' THEN NULL ELSE @imageUrl END,
+            category = COALESCE(@category, category)
+        OUTPUT INSERTED.id, INSERTED.base, INSERTED.spanish, INSERTED.third_person AS thirdPerson,
+               INSERTED.past, INSERTED.participle, INSERTED.gerund, INSERTED.is_irregular AS isIrregular,
+               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl
+        WHERE id = @id
+      `);
+
+    if (result.recordset.length === 0) {
+      return res.status(404).json({ error: 'Verbo no encontrado.' });
+    }
+    res.json({ verb: result.recordset[0] });
+  } catch (err) {
+    console.error('Error updating verb:', err);
+    res.status(500).json({ error: 'No se pudo actualizar el verbo.' });
+  }
+});
+
+app.put('/api/profiles/:id/verbs/:verbId', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.params.id);
+    const verbId = Number(req.params.verbId);
+    const { status } = req.body || {};
+    const allowed = ['learning', 'review', 'mastered'];
+    if (!Number.isInteger(profileId) || !Number.isInteger(verbId) || !allowed.includes(status)) {
+      return res.status(400).json({ error: 'Parámetros inválidos.' });
+    }
+
+    const pool = await getPool();
+    await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .input('verbId', sql.Int, verbId)
+      .input('status', sql.NVarChar(20), status)
+      .query(`
+        IF EXISTS (SELECT 1 FROM dbo.verb_progress WHERE profile_id = @profileId AND verb_id = @verbId)
+        BEGIN
+          UPDATE dbo.verb_progress
+          SET status = @status, updated_at = SYSUTCDATETIME()
+          WHERE profile_id = @profileId AND verb_id = @verbId;
+        END
+        ELSE
+        BEGIN
+          INSERT INTO dbo.verb_progress (profile_id, verb_id, status, updated_at)
+          VALUES (@profileId, @verbId, @status, SYSUTCDATETIME());
+        END
+      `);
+
+    const stats = await computeProfileStats(profileId);
+    res.json({ ok: true, status, stats });
+  } catch (err) {
+    console.error('Error updating verb status:', err);
+    res.status(500).json({ error: 'No se pudo actualizar el estado del verbo.' });
+  }
+});
+
 // Serve static frontend in production
 const distPath = path.join(__dirname, '..', 'dist');
 app.use(express.static(distPath));

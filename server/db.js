@@ -1,4 +1,5 @@
 import sql from 'mssql';
+import { VERBS_SEED } from './data/verbsSeed.js';
 
 const DB_NAME = (process.env.DB_NAME || 'ingles_familia').replace(/[^a-zA-Z0-9_]/g, '');
 
@@ -95,6 +96,43 @@ export async function initDatabase() {
       CREATE INDEX IX_practice_sessions_profile_created
         ON dbo.practice_sessions (profile_id, created_at DESC);
     END
+
+    IF OBJECT_ID(N'dbo.verbs', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.verbs (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        base NVARCHAR(64) NOT NULL,
+        spanish NVARCHAR(160) NOT NULL,
+        third_person NVARCHAR(64) NOT NULL,
+        past NVARCHAR(64) NOT NULL,
+        participle NVARCHAR(64) NOT NULL,
+        gerund NVARCHAR(64) NOT NULL,
+        is_irregular BIT NOT NULL CONSTRAINT DF_verbs_irregular DEFAULT 0,
+        category NVARCHAR(40) NOT NULL CONSTRAINT DF_verbs_category DEFAULT N'General',
+        icon NVARCHAR(16) NOT NULL CONSTRAINT DF_verbs_icon DEFAULT N'📘',
+        image_url NVARCHAR(500) NULL,
+        rank_order INT NOT NULL CONSTRAINT DF_verbs_rank DEFAULT 999,
+        CONSTRAINT UQ_verbs_base UNIQUE (base)
+      );
+
+      CREATE INDEX IX_verbs_rank ON dbo.verbs (rank_order ASC);
+      CREATE INDEX IX_verbs_category ON dbo.verbs (category);
+    END
+
+    IF OBJECT_ID(N'dbo.verb_progress', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.verb_progress (
+        profile_id INT NOT NULL,
+        verb_id INT NOT NULL,
+        status NVARCHAR(20) NOT NULL CONSTRAINT DF_verb_progress_status DEFAULT N'learning',
+        updated_at DATETIME2 NOT NULL CONSTRAINT DF_verb_progress_updated DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT PK_verb_progress PRIMARY KEY (profile_id, verb_id),
+        CONSTRAINT FK_verb_progress_profiles FOREIGN KEY (profile_id)
+          REFERENCES dbo.profiles(id) ON DELETE CASCADE,
+        CONSTRAINT FK_verb_progress_verbs FOREIGN KEY (verb_id)
+          REFERENCES dbo.verbs(id) ON DELETE CASCADE
+      );
+    END
   `);
 
   const countRes = await pool.request().query('SELECT COUNT(*) AS count FROM dbo.profiles');
@@ -106,6 +144,43 @@ export async function initDatabase() {
         (N'Hijo 1', N'🚀', N'emerald', N'Junior'),
         (N'Hijo 2', N'⚡', N'amber', N'Junior');
     `);
+  }
+
+  // 3. Sembrar los 500+ verbos en SQL Server con bulk insert si la tabla está vacía
+  const verbCountRes = await pool.request().query('SELECT COUNT(*) AS count FROM dbo.verbs');
+  if (verbCountRes.recordset[0].count === 0) {
+    const table = new sql.Table('dbo.verbs');
+    table.create = false;
+    table.columns.add('base', sql.NVarChar(64), { nullable: false });
+    table.columns.add('spanish', sql.NVarChar(160), { nullable: false });
+    table.columns.add('third_person', sql.NVarChar(64), { nullable: false });
+    table.columns.add('past', sql.NVarChar(64), { nullable: false });
+    table.columns.add('participle', sql.NVarChar(64), { nullable: false });
+    table.columns.add('gerund', sql.NVarChar(64), { nullable: false });
+    table.columns.add('is_irregular', sql.Bit, { nullable: false });
+    table.columns.add('category', sql.NVarChar(40), { nullable: false });
+    table.columns.add('icon', sql.NVarChar(16), { nullable: false });
+    table.columns.add('image_url', sql.NVarChar(500), { nullable: true });
+    table.columns.add('rank_order', sql.Int, { nullable: false });
+
+    for (const v of VERBS_SEED) {
+      table.rows.add(
+        v.base,
+        v.spanish,
+        v.thirdPerson,
+        v.past,
+        v.participle,
+        v.gerund,
+        v.isIrregular ? 1 : 0,
+        v.category,
+        v.icon,
+        null,
+        v.rankOrder
+      );
+    }
+
+    await pool.request().bulk(table);
+    console.log(`✅ Sembrados ${VERBS_SEED.length} verbos en SQL Server.`);
   }
 }
 
@@ -129,6 +204,15 @@ export async function computeProfileStats(profileId) {
       FROM dbo.practice_sessions
       WHERE profile_id = @profileId
       ORDER BY day DESC
+    `);
+
+  const verbsRes = await pool
+    .request()
+    .input('profileId', sql.Int, profileId)
+    .query(`
+      SELECT COUNT(*) AS mastered_verbs
+      FROM dbo.verb_progress
+      WHERE profile_id = @profileId AND status = N'mastered'
     `);
 
   let streak = 0;
@@ -162,12 +246,14 @@ export async function computeProfileStats(profileId) {
     completed: Boolean(r.completed),
   }));
 
-  const totalXp = modules.reduce((sum, r) => sum + (r.xp_earned || 0), 0);
+  const masteredVerbs = verbsRes.recordset[0]?.mastered_verbs || 0;
+  const totalXp = modules.reduce((sum, r) => sum + (r.xp_earned || 0), 0) + masteredVerbs * 5;
   const completedModules = modules.filter((r) => r.completed).length;
 
   return {
     totalXp,
     completedModules,
+    masteredVerbs,
     streak,
     modules,
   };

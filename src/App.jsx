@@ -121,6 +121,7 @@ export default function App() {
       progress={progress}
       onSelectModule={(id) => setActiveModuleId(id)}
       onSwitchProfile={handleSwitchProfile}
+      onProgressUpdated={handleProgressUpdated}
     />
   );
 }

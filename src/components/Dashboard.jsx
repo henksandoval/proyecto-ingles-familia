@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Flame,
   Trophy,
@@ -8,8 +8,11 @@ import {
   Users,
   ArrowRight,
   Repeat,
+  BookOpen,
+  Table2,
 } from 'lucide-react';
 import { CURRICULUM, ALL_MODULES, TOTAL_MODULES } from '../data/curriculum';
+import VerbMatrix from './VerbMatrix';
 
 const ACCENT_MAP = {
   violet: 'border-violet-500/30 bg-violet-500/10 text-violet-300',
@@ -25,7 +28,9 @@ export default function Dashboard({
   progress,
   onSelectModule,
   onSwitchProfile,
+  onProgressUpdated,
 }) {
+  const [section, setSection] = useState('temario'); // 'temario' | 'verbos'
   const progressByModule = new Map(
     (progress?.modules || []).map((m) => [m.module_id, m])
   );
@@ -52,6 +57,32 @@ export default function Dashboard({
             </div>
           </div>
 
+          {/* Section Switcher: Temario vs Matriz de Verbos */}
+          <nav className="hidden md:flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl">
+            <button
+              onClick={() => setSection('temario')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                section === 'temario'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Temario (18)
+            </button>
+            <button
+              onClick={() => setSection('verbos')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                section === 'verbos'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              Verbos (900+)
+            </button>
+          </nav>
+
           <div className="flex items-center gap-3 sm:gap-5">
             <div className="flex items-center gap-1.5 text-sm font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20 px-3 py-1.5 rounded-xl">
               <Trophy className="w-4 h-4" />
@@ -73,6 +104,32 @@ export default function Dashboard({
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+        {/* Mobile switcher */}
+        <div className="grid grid-cols-2 gap-2 md:hidden bg-slate-900 border border-slate-800 p-1 rounded-2xl">
+          <button
+            onClick={() => setSection('temario')}
+            className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              section === 'temario' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+            }`}
+          >
+            <BookOpen className="w-4 h-4" />
+            Temario (18)
+          </button>
+          <button
+            onClick={() => setSection('verbos')}
+            className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              section === 'verbos' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+            }`}
+          >
+            <Table2 className="w-4 h-4" />
+            Verbos (900+)
+          </button>
+        </div>
+
+        {section === 'verbos' ? (
+          <VerbMatrix profile={profile} onStatsChanged={onProgressUpdated} />
+        ) : (
+          <>
         {/* Hero + Next Lesson */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 rounded-3xl bg-gradient-to-br from-indigo-600/25 via-slate-900 to-slate-900 border border-indigo-500/30 p-6 sm:p-8 flex flex-col justify-between">
@@ -236,6 +293,8 @@ export default function Dashboard({
             );
           })}
         </section>
+          </>
+        )}
       </main>
     </div>
   );
