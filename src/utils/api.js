@@ -53,4 +53,26 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ status }),
     }),
+  getVocab: (profileId) => request(`/api/vocab?profileId=${profileId}`),
+  createVocab: (payload) =>
+    request('/api/vocab', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateVocab: (vocabId, payload) =>
+    request(`/api/vocab/${vocabId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  setVocabStatus: (profileId, vocabId, status) =>
+    request(`/api/profiles/${profileId}/vocab/${vocabId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    }),
+  getExams: (profileId) => request(`/api/profiles/${profileId}/exams`),
+  saveExam: (profileId, payload) =>
+    request(`/api/profiles/${profileId}/exams`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

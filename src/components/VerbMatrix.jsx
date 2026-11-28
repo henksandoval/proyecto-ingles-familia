@@ -24,6 +24,7 @@ import { api } from '../utils/api';
 import { speakEnglish } from '../utils/speech';
 
 const PAGE_SIZE = 50;
+const PRACTICE_COUNTS = [10, 25, 50, 100, 200];
 
 const HIDEABLE_COLUMNS = [
   { key: 'base', label: 'Verbo Base' },
@@ -70,6 +71,7 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
   const [typeFilter, setTypeFilter] = useState('all'); // all | irregular | regular
   const [statusFilter, setStatusFilter] = useState('all'); // all | mastered | review | learning
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('freq_asc'); // freq_asc | freq_desc | alpha
   const [page, setPage] = useState(1);
 
   // Active recall: which columns are hidden
@@ -106,7 +108,11 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
   const [formError, setFormError] = useState('');
   const [formSaving, setFormSaving] = useState(false);
 
-  // Quick Verb Quiz modal
+  // Configurable Practice modal
+  const [showPracticeSetup, setShowPracticeSetup] = useState(false);
+  const [practiceCount, setPracticeCount] = useState(10);
+  const [practiceMode, setPracticeMode] = useState('mixed'); // mixed | es_to_en | past | participle | en_to_es
+  const [practiceSource, setPracticeSource] = useState('top'); // top | random
   const [quizState, setQuizState] = useState(null);
 
   async function loadVerbs() {
@@ -139,7 +145,7 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return verbs.filter((v) => {
+    const list = verbs.filter((v) => {
       if (typeFilter === 'irregular' && !v.isIrregular) return false;
       if (typeFilter === 'regular' && v.isIrregular) return false;
       if (statusFilter !== 'all' && v.status !== statusFilter) return false;
@@ -152,11 +158,19 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
         v.participle.toLowerCase().includes(q)
       );
     });
-  }, [verbs, search, typeFilter, statusFilter, categoryFilter]);
+
+    if (sortBy === 'freq_desc') {
+      return [...list].sort((a, b) => (b.rankOrder || 0) - (a.rankOrder || 0));
+    }
+    if (sortBy === 'alpha') {
+      return [...list].sort((a, b) => a.base.localeCompare(b.base));
+    }
+    return [...list].sort((a, b) => (a.rankOrder || 99999) - (b.rankOrder || 99999));
+  }, [verbs, search, typeFilter, statusFilter, categoryFilter, sortBy]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, typeFilter, statusFilter, categoryFilter]);
+  }, [search, typeFilter, statusFilter, categoryFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedVerbs = useMemo(() => {
@@ -402,32 +416,64 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
     }
   }
 
-  function startMiniQuiz() {
-    const pool = filtered.length >= 4 ? filtered : verbs;
-    if (pool.length < 4) return;
-    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 10);
-    const questions = shuffled.map((verb) => {
-      const mode = Math.random() < 0.5 ? 'past' : 'spanish';
-      const distractors = [...verbs]
-        .filter((v) => v.id !== verb.id)
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 3)
-        .map((v) => (mode === 'past' ? v.past : v.spanish));
-      const answer = mode === 'past' ? verb.past : verb.spanish;
-      const options = [...new Set([answer, ...distractors])].sort(
-        () => Math.random() - 0.5
-      );
-      return {
-        verb,
-        mode,
-        prompt:
-          mode === 'past'
-            ? `¿Cuál es el PASADO de "${verb.base}" (${verb.spanish})?`
-            : `¿Qué significa en español el verbo "${verb.base}"?`,
-        answer,
-        options,
+  function startPractice(count = practiceCount, mode = practiceMode, source = practiceSource) {
+    const basePool = filtered.length >= 4 ? filtered : verbs;
+    if (basePool.length < 4) return;
+
+    const targetCount = Math.min(count, basePool.length);
+    let selected;
+    if (source === 'top') {
+      const topPool = [...basePool]
+        .sort((a, b) => (a.rankOrder || 99999) - (b.rankOrder || 99999))
+        .slice(0, targetCount);
+      selected = topPool.sort(() => Math.random() - 0.5);
+    } else {
+      selected = [...basePool].sort(() => Math.random() - 0.5).slice(0, targetCount);
+    }
+
+    const modesPool = ['es_to_en', 'past', 'participle', 'en_to_es'];
+    const questions = selected.map((verb) => {
+      const qMode =
+        mode === 'mixed'
+          ? modesPool[Math.floor(Math.random() * modesPool.length)]
+          : mode;
+
+      const pickValue = (v) => {
+        if (qMode === 'es_to_en') return v.base;
+        if (qMode === 'past') return v.past;
+        if (qMode === 'participle') return v.participle;
+        return v.spanish;
       };
+
+      const answer = pickValue(verb);
+      const distractors = [];
+      let guard = 0;
+      while (distractors.length < 3 && guard < 60) {
+        guard += 1;
+        const cand = verbs[Math.floor(Math.random() * verbs.length)];
+        if (!cand || cand.id === verb.id) continue;
+        const val = pickValue(cand);
+        if (val && val !== answer && !distractors.includes(val)) {
+          distractors.push(val);
+        }
+      }
+
+      const options = [answer, ...distractors].sort(() => Math.random() - 0.5);
+      let prompt = '';
+      if (qMode === 'es_to_en') {
+        prompt = `¿Cómo se dice "${verb.spanish}" en inglés (verbo base)?`;
+      } else if (qMode === 'past') {
+        prompt = `¿Cuál es el PASADO de "${verb.base}" (${verb.spanish})?`;
+      } else if (qMode === 'participle') {
+        prompt = `¿Cuál es el PARTICIPIO de "${verb.base}" (${verb.spanish})?`;
+      } else {
+        prompt = `¿Qué significa en español el verbo "${verb.base}"?`;
+      }
+
+      return { verb, qMode, prompt, answer, options };
     });
+
+    setShowPracticeSetup(false);
     setQuizState({ questions, idx: 0, score: 0, picked: null, done: false });
   }
 
@@ -472,12 +518,12 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={startMiniQuiz}
+            onClick={() => setShowPracticeSetup(true)}
             disabled={verbs.length < 4}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition cursor-pointer"
           >
             <Gamepad2 className="w-4 h-4" />
-            Mini-Reto (10 verbos)
+            Práctica
           </button>
           <button
             onClick={openAddModal}
@@ -574,7 +620,7 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
 
       {/* TOOLBAR: Search, Filters & Active Recall */}
       <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           <div className="relative md:col-span-2">
             <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
@@ -585,6 +631,16 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
               className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="freq_asc">Orden: Más usados → Menos</option>
+            <option value="freq_desc">Orden: Menos usados → Más</option>
+            <option value="alpha">Orden: Alfabético (A → Z)</option>
+          </select>
 
           <select
             value={categoryFilter}
@@ -704,6 +760,7 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-950 border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                  <th className="py-3 px-2 w-12 text-center" title="Posición por frecuencia de uso">#</th>
                   <th className="py-3 px-3 w-14 text-center">Visual</th>
                   <th className="py-3 px-3">Verbo Base</th>
                   <th className="py-3 px-3">Español</th>
@@ -731,6 +788,11 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
                           : ''
                       }`}
                     >
+                      {/* Frequency Rank */}
+                      <td className="py-2.5 px-2 text-center font-mono text-xs text-slate-500">
+                        #{v.rankOrder}
+                      </td>
+
                       {/* Visual Icon / Image */}
                       <td className="py-2.5 px-3 text-center">
                         <button
@@ -1163,13 +1225,133 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
         </div>
       )}
 
-      {/* MINI-QUIZ MODAL */}
+      {/* PRACTICE SETUP MODAL */}
+      {showPracticeSetup && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-700 p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-lg font-extrabold text-white">Configurar Práctica</h3>
+              </div>
+              <button
+                onClick={() => setShowPracticeSetup(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+                Cantidad de verbos
+              </label>
+              <div className="grid grid-cols-5 gap-2">
+                {PRACTICE_COUNTS.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => setPracticeCount(num)}
+                    className={`py-2.5 rounded-xl text-sm font-extrabold border transition cursor-pointer ${
+                      practiceCount === num
+                        ? 'bg-emerald-600 border-emerald-400 text-white shadow'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Disponibles con tu filtro actual: {filtered.length} verbos.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+                ¿Qué quieres practicar?
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: 'mixed', label: 'Mixto (Todo)' },
+                  { id: 'es_to_en', label: 'Español → Inglés' },
+                  { id: 'past', label: 'Pasado Simple' },
+                  { id: 'participle', label: 'Participio' },
+                  { id: 'en_to_es', label: 'Inglés → Español' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPracticeMode(m.id)}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold border text-left transition cursor-pointer ${
+                      practiceMode === m.id
+                        ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+                Selección de verbos
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPracticeSource('top')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    practiceSource === 'top'
+                      ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Top {practiceCount} más usados
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPracticeSource('random')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    practiceSource === 'random'
+                      ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Aleatorio (del filtro)
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPracticeSetup(false)}
+                className="px-4 py-2.5 rounded-xl text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => startPractice()}
+                className="px-5 py-2.5 rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+              >
+                Empezar ({Math.min(practiceCount, filtered.length || verbs.length)} verbos)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRACTICE QUIZ MODAL */}
       {quizState && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-700 p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                Mini-Reto de Verbos
+                Práctica de Verbos ({quizState.questions.length})
               </span>
               <button
                 onClick={() => setQuizState(null)}
@@ -1186,14 +1368,26 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
                   {quizState.score} / {quizState.questions.length} aciertos
                 </h3>
                 <p className="text-sm text-slate-400">
-                  ¡Sigue practicando un par de minutos al día para dominar los verbos sin esfuerzo!
+                  Precisión:{' '}
+                  <strong className="text-emerald-300">
+                    {Math.round((quizState.score / Math.max(1, quizState.questions.length)) * 100)}%
+                  </strong>
                 </p>
                 <div className="flex justify-center gap-2 pt-2">
                   <button
-                    onClick={startMiniQuiz}
+                    onClick={() => startPractice()}
                     className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold cursor-pointer"
                   >
-                    Otra ronda
+                    Repetir ({practiceCount})
+                  </button>
+                  <button
+                    onClick={() => {
+                      setQuizState(null);
+                      setShowPracticeSetup(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold cursor-pointer"
+                  >
+                    Cambiar opciones
                   </button>
                   <button
                     onClick={() => setQuizState(null)}
@@ -1206,6 +1400,7 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
             ) : (
               (() => {
                 const q = quizState.questions[quizState.idx];
+                const pct = Math.round(((quizState.idx + (quizState.picked ? 1 : 0)) / quizState.questions.length) * 100);
                 return (
                   <div className="space-y-4">
                     <div className="flex justify-between text-xs text-slate-400">
@@ -1215,17 +1410,26 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
                       <span>Aciertos: {quizState.score}</span>
                     </div>
 
+                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+
                     <div className="flex items-center gap-3">
                       <span className="text-3xl">{q.verb.icon}</span>
                       <h3 className="text-base font-bold text-white">{q.prompt}</h3>
                     </div>
 
-                    <button
-                      onClick={() => speakEnglish(q.verb.base, 0.95)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-white cursor-pointer"
-                    >
-                      <Volume2 className="w-4 h-4" /> Escuchar "{q.verb.base}"
-                    </button>
+                    {q.qMode !== 'es_to_en' && (
+                      <button
+                        onClick={() => speakEnglish(q.verb.base, 0.95)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-white cursor-pointer"
+                      >
+                        <Volume2 className="w-4 h-4" /> Escuchar "{q.verb.base}"
+                      </button>
+                    )}
 
                     <div className="grid grid-cols-1 gap-2.5">
                       {q.options.map((opt) => {
@@ -1251,8 +1455,14 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
                       })}
                     </div>
 
-                    {quizState.picked && (
-                      <div className="flex justify-end pt-1">
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        onClick={() => setQuizState((prev) => ({ ...prev, done: true }))}
+                        className="text-xs text-slate-500 hover:text-slate-300 cursor-pointer"
+                      >
+                        Terminar ahora
+                      </button>
+                      {quizState.picked && (
                         <button
                           onClick={nextQuizQuestion}
                           className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold cursor-pointer"
@@ -1261,8 +1471,8 @@ export default function VerbMatrix({ profile, onStatsChanged }) {
                             ? 'Ver resultado'
                             : 'Siguiente →'}
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })()

@@ -313,7 +313,7 @@ app.post('/api/verbs', requireAuth, async (req, res) => {
         OUTPUT INSERTED.id, INSERTED.base, INSERTED.spanish, INSERTED.third_person AS thirdPerson,
                INSERTED.past, INSERTED.participle, INSERTED.gerund, INSERTED.is_irregular AS isIrregular,
                INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl, INSERTED.rank_order AS rankOrder
-        VALUES (@base, @spanish, @thirdPerson, @past, @participle, @gerund, @isIrregular, @category, @icon, @imageUrl, 1000)
+        VALUES (@base, @spanish, @thirdPerson, @past, @participle, @gerund, @isIrregular, @category, @icon, @imageUrl, 9999)
       `);
 
     res.status(201).json({
@@ -403,6 +403,279 @@ app.put('/api/profiles/:id/verbs/:verbId', requireAuth, async (req, res) => {
   }
 });
 
+// ==================== VOCABULARY & GRAMMAR WORDS API ====================
+app.get('/api/vocab', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.query.profileId) || 0;
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .query(`
+        SELECT
+          v.id,
+          v.word,
+          v.spanish,
+          v.word_type AS wordType,
+          v.category,
+          v.icon,
+          v.image_url AS imageUrl,
+          v.example_en AS exampleEn,
+          v.rank_order AS rankOrder,
+          COALESCE(vp.status, N'learning') AS status
+        FROM dbo.vocabulary v
+        LEFT JOIN dbo.vocab_progress vp
+          ON vp.vocab_id = v.id AND vp.profile_id = @profileId
+        ORDER BY v.rank_order ASC, v.word ASC
+      `);
+
+    res.json({ words: result.recordset, total: result.recordset.length });
+  } catch (err) {
+    console.error('Error fetching vocabulary:', err);
+    res.status(500).json({ error: 'No se pudo cargar el vocabulario.' });
+  }
+});
+
+app.post('/api/vocab', requireAuth, async (req, res) => {
+  try {
+    const { word, spanish, wordType, category, icon, imageUrl, exampleEn } = req.body || {};
+    const cleanWord = typeof word === 'string' ? word.trim().slice(0, 80) : '';
+    const cleanSpanish = typeof spanish === 'string' ? spanish.trim().slice(0, 160) : '';
+    if (!cleanWord || !cleanSpanish) {
+      return res.status(400).json({ error: 'La palabra en inglés y su significado en español son obligatorios.' });
+    }
+
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('word', sql.NVarChar(80), cleanWord)
+      .input('spanish', sql.NVarChar(160), cleanSpanish)
+      .input('wordType', sql.NVarChar(32), (wordType || 'Sustantivo').trim().slice(0, 32))
+      .input('category', sql.NVarChar(40), (category || 'Personalizado').trim().slice(0, 40))
+      .input('icon', sql.NVarChar(16), (icon || '📘').trim().slice(0, 16))
+      .input('imageUrl', sql.NVarChar(500), imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
+      .input('exampleEn', sql.NVarChar(240), exampleEn ? String(exampleEn).trim().slice(0, 240) : null)
+      .query(`
+        INSERT INTO dbo.vocabulary (word, spanish, word_type, category, icon, image_url, example_en, rank_order)
+        OUTPUT INSERTED.id, INSERTED.word, INSERTED.spanish, INSERTED.word_type AS wordType,
+               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl,
+               INSERTED.example_en AS exampleEn, INSERTED.rank_order AS rankOrder
+        VALUES (@word, @spanish, @wordType, @category, @icon, @imageUrl, @exampleEn, 9999)
+      `);
+
+    res.status(201).json({ word: { ...result.recordset[0], status: 'learning' } });
+  } catch (err) {
+    if (err.number === 2627 || err.number === 2601) {
+      return res.status(409).json({ error: 'Esa palabra ya existe en el vocabulario.' });
+    }
+    console.error('Error creating vocab word:', err);
+    res.status(500).json({ error: 'No se pudo guardar la palabra.' });
+  }
+});
+
+app.patch('/api/vocab/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'ID inválido.' });
+    }
+    const { spanish, wordType, category, icon, imageUrl, exampleEn } = req.body || {};
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('id', sql.Int, id)
+      .input('spanish', sql.NVarChar(160), typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null)
+      .input('wordType', sql.NVarChar(32), typeof wordType === 'string' && wordType.trim() ? wordType.trim().slice(0, 32) : null)
+      .input('category', sql.NVarChar(40), typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null)
+      .input('icon', sql.NVarChar(16), typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null)
+      .input('imageUrl', sql.NVarChar(500), imageUrl === '' ? '' : imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
+      .input('exampleEn', sql.NVarChar(240), exampleEn === '' ? '' : exampleEn ? String(exampleEn).trim().slice(0, 240) : null)
+      .query(`
+        UPDATE dbo.vocabulary
+        SET spanish = COALESCE(@spanish, spanish),
+            word_type = COALESCE(@wordType, word_type),
+            category = COALESCE(@category, category),
+            icon = COALESCE(@icon, icon),
+            image_url = CASE WHEN @imageUrl IS NULL THEN image_url WHEN @imageUrl = N'' THEN NULL ELSE @imageUrl END,
+            example_en = CASE WHEN @exampleEn IS NULL THEN example_en WHEN @exampleEn = N'' THEN NULL ELSE @exampleEn END
+        OUTPUT INSERTED.id, INSERTED.word, INSERTED.spanish, INSERTED.word_type AS wordType,
+               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl,
+               INSERTED.example_en AS exampleEn, INSERTED.rank_order AS rankOrder
+        WHERE id = @id
+      `);
+
+    if (result.recordset.length === 0) {
+      return res.status(404).json({ error: 'Palabra no encontrada.' });
+    }
+    res.json({ word: result.recordset[0] });
+  } catch (err) {
+    console.error('Error updating vocab word:', err);
+    res.status(500).json({ error: 'No se pudo actualizar la palabra.' });
+  }
+});
+
+app.put('/api/profiles/:id/vocab/:vocabId', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.params.id);
+    const vocabId = Number(req.params.vocabId);
+    const { status } = req.body || {};
+    const allowed = ['learning', 'review', 'mastered'];
+    if (!Number.isInteger(profileId) || !Number.isInteger(vocabId) || !allowed.includes(status)) {
+      return res.status(400).json({ error: 'Parámetros inválidos.' });
+    }
+
+    const pool = await getPool();
+    await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .input('vocabId', sql.Int, vocabId)
+      .input('status', sql.NVarChar(20), status)
+      .query(`
+        IF EXISTS (SELECT 1 FROM dbo.vocab_progress WHERE profile_id = @profileId AND vocab_id = @vocabId)
+        BEGIN
+          UPDATE dbo.vocab_progress
+          SET status = @status, updated_at = SYSUTCDATETIME()
+          WHERE profile_id = @profileId AND vocab_id = @vocabId;
+        END
+        ELSE
+        BEGIN
+          INSERT INTO dbo.vocab_progress (profile_id, vocab_id, status, updated_at)
+          VALUES (@profileId, @vocabId, @status, SYSUTCDATETIME());
+        END
+      `);
+
+    const stats = await computeProfileStats(profileId);
+    res.json({ ok: true, status, stats });
+  } catch (err) {
+    console.error('Error updating vocab status:', err);
+    res.status(500).json({ error: 'No se pudo actualizar el estado de la palabra.' });
+  }
+});
+
+// ==================== INTEGRAL EXAM API ====================
+app.get('/api/profiles/:id/exams', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.params.id);
+    if (!Number.isInteger(profileId) || profileId <= 0) {
+      return res.status(400).json({ error: 'ID de perfil inválido.' });
+    }
+    const pool = await getPool();
+    const historyRes = await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .query(`
+        SELECT TOP 30
+          id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
+          percentage, passed,
+          grammar_score AS grammarScore, grammar_total AS grammarTotal,
+          verbs_score AS verbsScore, verbs_total AS verbsTotal,
+          vocab_score AS vocabScore, vocab_total AS vocabTotal,
+          duration_seconds AS durationSeconds, xp_earned AS xpEarned,
+          created_at AS createdAt
+        FROM dbo.exam_attempts
+        WHERE profile_id = @profileId
+        ORDER BY created_at DESC
+      `);
+
+    const familyBestRes = await pool.request().query(`
+      SELECT
+        p.id, p.name, p.avatar,
+        COALESCE(MAX(e.percentage), 0) AS bestPercentage,
+        COUNT(e.id) AS attempts
+      FROM dbo.profiles p
+      LEFT JOIN dbo.exam_attempts e ON e.profile_id = p.id
+      GROUP BY p.id, p.name, p.avatar
+      ORDER BY bestPercentage DESC, p.id ASC
+    `);
+
+    const attempts = historyRes.recordset.map((r) => ({
+      ...r,
+      passed: Boolean(r.passed),
+    }));
+
+    res.json({
+      attempts,
+      familyBoard: familyBestRes.recordset,
+    });
+  } catch (err) {
+    console.error('Error fetching exam history:', err);
+    res.status(500).json({ error: 'No se pudo cargar el historial de evaluaciones.' });
+  }
+});
+
+app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
+  try {
+    const profileId = Number(req.params.id);
+    if (!Number.isInteger(profileId) || profileId <= 0) {
+      return res.status(400).json({ error: 'ID de perfil inválido.' });
+    }
+    const {
+      examSize,
+      totalScore,
+      totalQuestions,
+      grammarScore,
+      grammarTotal,
+      verbsScore,
+      verbsTotal,
+      vocabScore,
+      vocabTotal,
+      durationSeconds,
+    } = req.body || {};
+
+    const safeTotal = Math.max(1, Number(totalQuestions) || 1);
+    const safeScore = Math.max(0, Math.min(safeTotal, Number(totalScore) || 0));
+    const percentage = Math.round((safeScore / safeTotal) * 100);
+    const passed = percentage >= 70;
+    const xpEarned = percentage >= 90 ? 200 : passed ? 120 : 40;
+
+    const pool = await getPool();
+    const insertRes = await pool
+      .request()
+      .input('profileId', sql.Int, profileId)
+      .input('examSize', sql.Int, Number(examSize) || safeTotal)
+      .input('totalScore', sql.Int, safeScore)
+      .input('totalQuestions', sql.Int, safeTotal)
+      .input('percentage', sql.Int, percentage)
+      .input('passed', sql.Bit, passed ? 1 : 0)
+      .input('grammarScore', sql.Int, Number(grammarScore) || 0)
+      .input('grammarTotal', sql.Int, Number(grammarTotal) || 0)
+      .input('verbsScore', sql.Int, Number(verbsScore) || 0)
+      .input('verbsTotal', sql.Int, Number(verbsTotal) || 0)
+      .input('vocabScore', sql.Int, Number(vocabScore) || 0)
+      .input('vocabTotal', sql.Int, Number(vocabTotal) || 0)
+      .input('durationSeconds', sql.Int, Math.max(0, Number(durationSeconds) || 0))
+      .input('xpEarned', sql.Int, xpEarned)
+      .query(`
+        INSERT INTO dbo.exam_attempts (
+          profile_id, exam_size, total_score, total_questions, percentage, passed,
+          grammar_score, grammar_total, verbs_score, verbs_total, vocab_score, vocab_total,
+          duration_seconds, xp_earned
+        )
+        OUTPUT INSERTED.id, INSERTED.exam_size AS examSize, INSERTED.total_score AS totalScore,
+               INSERTED.total_questions AS totalQuestions, INSERTED.percentage, INSERTED.passed,
+               INSERTED.grammar_score AS grammarScore, INSERTED.grammar_total AS grammarTotal,
+               INSERTED.verbs_score AS verbsScore, INSERTED.verbs_total AS verbsTotal,
+               INSERTED.vocab_score AS vocabScore, INSERTED.vocab_total AS vocabTotal,
+               INSERTED.duration_seconds AS durationSeconds, INSERTED.xp_earned AS xpEarned,
+               INSERTED.created_at AS createdAt
+        VALUES (
+          @profileId, @examSize, @totalScore, @totalQuestions, @percentage, @passed,
+          @grammarScore, @grammarTotal, @verbsScore, @verbsTotal, @vocabScore, @vocabTotal,
+          @durationSeconds, @xpEarned
+        )
+      `);
+
+    const stats = await computeProfileStats(profileId);
+    res.status(201).json({
+      attempt: { ...insertRes.recordset[0], passed: Boolean(insertRes.recordset[0].passed) },
+      stats,
+    });
+  } catch (err) {
+    console.error('Error saving exam attempt:', err);
+    res.status(500).json({ error: 'No se pudo guardar la evaluación.' });
+  }
+});
+
 // Serve static frontend in production
 const distPath = path.join(__dirname, '..', 'dist');
 app.use(express.static(distPath));
@@ -422,7 +695,7 @@ async function start() {
       break;
     } catch (err) {
       retries -= 1;
-      console.log(`⏳ Esperando a SQL Server... (${retries} intentos restantes): ${err.message}`);
+      console.log(`⏳ Esperando a SQL Server... (${retries} intentos restantes):`, err?.message || err);
       await new Promise((r) => setTimeout(r, 3000));
     }
   }

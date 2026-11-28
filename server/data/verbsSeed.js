@@ -1,5 +1,62 @@
-// Catálogo de 520+ verbos en inglés (irregulares clave + regulares de alta frecuencia)
-// Cada verbo incluye: base, español, 3ª persona, pasado, participio, gerundio (-ing), categoría e ícono.
+// Catálogo de 2.000+ verbos en inglés ordenados de MÁS USADOS a MENOS USADOS
+// Cada verbo incluye: base, español, 3ª persona, pasado, participio, gerundio (-ing), categoría, ícono y ranking de frecuencia.
+import { EXTRA_VERBS_1_RAW } from './verbsExtra1.js';
+import { EXTRA_VERBS_2_RAW } from './verbsExtra2.js';
+
+const CATEGORY_ICONS = {
+  Esenciales: '✨',
+  Comunicación: '💬',
+  Movimiento: '🏃',
+  Acciones: '⚡',
+  Mente: '🧠',
+  Sentidos: '👀',
+  Social: '🤝',
+  Emociones: '❤️',
+  Casa: '🏠',
+  Tiempo: '⏳',
+  Estudio: '📚',
+  Dinero: '💳',
+  Trabajo: '💼',
+  Naturaleza: '🌿',
+  Ocio: '🎮',
+  Viajes: '✈️',
+  Rutina: '☀️',
+  Comida: '🍽️',
+  Salud: '🩺',
+  Tecnología: '💻',
+  General: '📘',
+};
+
+// Orden real de frecuencia en inglés (Top ~250 verbos más usados en conversación y lectura)
+const CORPUS_FREQUENCY_ORDER = [
+  'be', 'have', 'do', 'say', 'go', 'get', 'make', 'know', 'think', 'take',
+  'see', 'come', 'want', 'use', 'find', 'give', 'tell', 'work', 'call', 'try',
+  'ask', 'need', 'feel', 'become', 'leave', 'put', 'mean', 'keep', 'let', 'begin',
+  'seem', 'help', 'talk', 'turn', 'start', 'show', 'hear', 'play', 'run', 'move',
+  'like', 'live', 'believe', 'hold', 'bring', 'happen', 'write', 'provide', 'sit', 'stand',
+  'lose', 'pay', 'meet', 'include', 'continue', 'set', 'learn', 'change', 'lead', 'understand',
+  'watch', 'follow', 'stop', 'create', 'speak', 'read', 'allow', 'add', 'spend', 'grow',
+  'open', 'walk', 'win', 'offer', 'remember', 'love', 'consider', 'appear', 'buy', 'wait',
+  'serve', 'die', 'send', 'expect', 'build', 'stay', 'fall', 'cut', 'reach', 'kill',
+  'remain', 'suggest', 'raise', 'pass', 'sell', 'require', 'report', 'decide', 'pull', 'return',
+  'explain', 'hope', 'develop', 'carry', 'break', 'receive', 'agree', 'support', 'hit', 'produce',
+  'eat', 'cover', 'catch', 'draw', 'choose', 'cause', 'point', 'listen', 'realize', 'place',
+  'close', 'involve', 'increase', 'seek', 'deal', 'fight', 'throw', 'fill', 'represent', 'focus',
+  'drop', 'plan', 'push', 'reduce', 'note', 'enter', 'share', 'rise', 'shoot', 'save',
+  'protect', 'lie', 'occur', 'accept', 'determine', 'prepare', 'argue', 'recognize', 'indicate', 'wonder',
+  'lay', 'fail', 'arrive', 'name', 'drive', 'pick', 'wear', 'drink', 'sleep', 'wake',
+  'study', 'cook', 'clean', 'wash', 'travel', 'visit', 'finish', 'check', 'answer', 'forget',
+  'teach', 'sing', 'swim', 'fly', 'dance', 'smile', 'laugh', 'cry', 'enjoy', 'prefer',
+  'wish', 'worry', 'trust', 'guess', 'imagine', 'notice', 'practice', 'repeat', 'translate', 'count',
+  'solve', 'discover', 'search', 'click', 'type', 'delete', 'download', 'connect', 'charge', 'print',
+  'order', 'deliver', 'pack', 'book', 'cancel', 'park', 'jump', 'climb', 'fix', 'repair',
+  'organize', 'manage', 'control', 'breathe', 'exercise', 'earn', 'borrow', 'afford', 'shop', 'rent',
+  'own', 'belong', 'refuse', 'admit', 'deny', 'confirm', 'announce', 'warn', 'advise', 'recommend',
+  'encourage', 'complain', 'describe', 'compare', 'express', 'communicate', 'contact', 'sign', 'apply', 'hire',
+  'succeed', 'improve', 'avoid', 'prevent', 'achieve', 'replace', 'remove', 'separate', 'combine', 'divide',
+];
+
+const CORPUS_RANK_MAP = new Map(CORPUS_FREQUENCY_ORDER.map((word, i) => [word, i + 1]));
 
 const DOUBLE_CONSONANT_REGULAR = new Set([
   'admit', 'ban', 'beg', 'chat', 'chop', 'clap', 'commit', 'control', 'dip', 'drag',
@@ -1044,10 +1101,21 @@ const REGULAR_VERBS = [
   ['master', 'dominar por completo', 'Estudio', '👑'],
 ];
 
+function parseExtraRaw(raw) {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    .map((line) => {
+      const [base, spanish, category = 'General'] = line.split('|').map((s) => s.trim());
+      return [base, spanish, category, CATEGORY_ICONS[category] || '📘'];
+    })
+    .filter(([base, spanish]) => base && spanish);
+}
+
 function buildVerbsSeed() {
   const seen = new Set();
   const list = [];
-  let rank = 1;
 
   for (const [base, spanish, past, participle, category, icon] of IRREGULAR_VERBS) {
     const key = base.toLowerCase().trim();
@@ -1063,7 +1131,9 @@ function buildVerbsSeed() {
       isIrregular: true,
       category,
       icon,
-      rankOrder: rank++,
+      tier: CORPUS_RANK_MAP.has(key) ? 0 : 1,
+      corpusRank: CORPUS_RANK_MAP.get(key) || 99999,
+      origIdx: list.length,
     });
   }
 
@@ -1082,11 +1152,67 @@ function buildVerbsSeed() {
       isIrregular: false,
       category,
       icon,
-      rankOrder: rank++,
+      tier: CORPUS_RANK_MAP.has(key) ? 0 : 1,
+      corpusRank: CORPUS_RANK_MAP.get(key) || 99999,
+      origIdx: list.length,
     });
   }
 
-  return list;
+  const extra1 = parseExtraRaw(EXTRA_VERBS_1_RAW);
+  for (const [base, spanish, category, icon] of extra1) {
+    const key = base.toLowerCase().trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const regularPast = toRegularPast(key);
+    list.push({
+      base: key,
+      spanish,
+      thirdPerson: toThirdPerson(key),
+      past: regularPast,
+      participle: regularPast,
+      gerund: toGerund(key),
+      isIrregular: false,
+      category,
+      icon,
+      tier: CORPUS_RANK_MAP.has(key) ? 0 : 2,
+      corpusRank: CORPUS_RANK_MAP.get(key) || 99999,
+      origIdx: list.length,
+    });
+  }
+
+  const extra2 = parseExtraRaw(EXTRA_VERBS_2_RAW);
+  for (const [base, spanish, category, icon] of extra2) {
+    const key = base.toLowerCase().trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const regularPast = toRegularPast(key);
+    list.push({
+      base: key,
+      spanish,
+      thirdPerson: toThirdPerson(key),
+      past: regularPast,
+      participle: regularPast,
+      gerund: toGerund(key),
+      isIrregular: false,
+      category,
+      icon,
+      tier: CORPUS_RANK_MAP.has(key) ? 0 : 3,
+      corpusRank: CORPUS_RANK_MAP.get(key) || 99999,
+      origIdx: list.length,
+    });
+  }
+
+  // Ordenar estrictamente de más usados (tier 0 por corpusRank) a menos usados (tier 1 -> 2 -> 3)
+  list.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.corpusRank !== b.corpusRank) return a.corpusRank - b.corpusRank;
+    return a.origIdx - b.origIdx;
+  });
+
+  return list.map(({ tier, corpusRank, origIdx, ...verb }, idx) => ({
+    ...verb,
+    rankOrder: idx + 1,
+  }));
 }
 
 export const VERBS_SEED = buildVerbsSeed();

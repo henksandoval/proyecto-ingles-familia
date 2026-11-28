@@ -10,9 +10,13 @@ import {
   Repeat,
   BookOpen,
   Table2,
+  Layers,
+  Award,
 } from 'lucide-react';
 import { CURRICULUM, ALL_MODULES, TOTAL_MODULES } from '../data/curriculum';
 import VerbMatrix from './VerbMatrix';
+import VocabMatrix from './VocabMatrix';
+import IntegralExam from './IntegralExam';
 
 const ACCENT_MAP = {
   violet: 'border-violet-500/30 bg-violet-500/10 text-violet-300',
@@ -79,7 +83,29 @@ export default function Dashboard({
               }`}
             >
               <Table2 className="w-3.5 h-3.5" />
-              Verbos (900+)
+              Verbos (2.500+)
+            </button>
+            <button
+              onClick={() => setSection('vocabulario')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                section === 'vocabulario'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Vocabulario
+            </button>
+            <button
+              onClick={() => setSection('evaluacion')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                section === 'evaluacion'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-amber-300/90 hover:text-amber-200'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              Evaluación
             </button>
           </nav>
 
@@ -105,29 +131,51 @@ export default function Dashboard({
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
         {/* Mobile switcher */}
-        <div className="grid grid-cols-2 gap-2 md:hidden bg-slate-900 border border-slate-800 p-1 rounded-2xl">
+        <div className="grid grid-cols-4 gap-1 md:hidden bg-slate-900 border border-slate-800 p-1 rounded-2xl">
           <button
             onClick={() => setSection('temario')}
-            className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 py-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${
               section === 'temario' ? 'bg-indigo-600 text-white' : 'text-slate-400'
             }`}
           >
-            <BookOpen className="w-4 h-4" />
-            Temario (18)
+            <BookOpen className="w-3.5 h-3.5" />
+            Temario
           </button>
           <button
             onClick={() => setSection('verbos')}
-            className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 py-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${
               section === 'verbos' ? 'bg-indigo-600 text-white' : 'text-slate-400'
             }`}
           >
-            <Table2 className="w-4 h-4" />
-            Verbos (900+)
+            <Table2 className="w-3.5 h-3.5" />
+            Verbos
+          </button>
+          <button
+            onClick={() => setSection('vocabulario')}
+            className={`inline-flex items-center justify-center gap-1 py-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+              section === 'vocabulario' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Vocab.
+          </button>
+          <button
+            onClick={() => setSection('evaluacion')}
+            className={`inline-flex items-center justify-center gap-1 py-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+              section === 'evaluacion' ? 'bg-amber-500 text-slate-950' : 'text-amber-300'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5" />
+            Eval.
           </button>
         </div>
 
         {section === 'verbos' ? (
           <VerbMatrix profile={profile} onStatsChanged={onProgressUpdated} />
+        ) : section === 'vocabulario' ? (
+          <VocabMatrix profile={profile} onStatsChanged={onProgressUpdated} />
+        ) : section === 'evaluacion' ? (
+          <IntegralExam profile={profile} onStatsChanged={onProgressUpdated} />
         ) : (
           <>
         {/* Hero + Next Lesson */}
