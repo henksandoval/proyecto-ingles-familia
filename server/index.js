@@ -3,7 +3,7 @@ import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { pool, initDatabase, computeProfileStats } from './db.js';
+import { getPool, initDatabase, computeProfileStats, sql } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,8 +45,9 @@ function requireAuth(req, res, next) {
 // Healthcheck
 app.get('/api/health', async (_req, res) => {
   try {
-    await pool.query('SELECT 1');
-    res.json({ ok: true, database: 'connected' });
+    const pool = await getPool();
+    await pool.request().query('SELECT 1 AS ok');
+    res.json({ ok: true, database: 'sqlserver-connected' });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -81,11 +82,12 @@ app.post('/api/auth/logout', (_req, res) => {
 // Profiles & Family Dashboard
 app.get('/api/profiles', requireAuth, async (_req, res) => {
   try {
-    const { rows } = await pool.query(
-      'SELECT id, name, avatar, color, role, created_at FROM profiles ORDER BY id ASC'
+    const pool = await getPool();
+    const { recordset } = await pool.request().query(
+      'SELECT id, name, avatar, color, role, created_at FROM dbo.profiles ORDER BY id ASC'
     );
     const enriched = await Promise.all(
-      rows.map(async (profile) => {
+      recordset.map(async (profile) => {
         const stats = await computeProfileStats(profile.id);
         return {
           ...profile,
@@ -114,20 +116,28 @@ app.patch('/api/profiles/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'El nombre no puede estar vacío.' });
     }
 
-    const { rows } = await pool.query(
-      `UPDATE profiles
-       SET name = $1,
-           avatar = COALESCE($2, avatar),
-           color = COALESCE($3, color),
-           role = COALESCE($4, role)
-       WHERE id = $5
-       RETURNING id, name, avatar, color, role`,
-      [trimmedName, avatar || null, color || null, role || null, id]
-    );
-    if (rows.length === 0) {
+    const pool = await getPool();
+    const result = await pool
+      .request()
+      .input('id', sql.Int, id)
+      .input('name', sql.NVarChar(60), trimmedName)
+      .input('avatar', sql.NVarChar(16), avatar || null)
+      .input('color', sql.NVarChar(32), color || null)
+      .input('role', sql.NVarChar(32), role || null)
+      .query(`
+        UPDATE dbo.profiles
+        SET name = @name,
+            avatar = COALESCE(@avatar, avatar),
+            color = COALESCE(@color, color),
+            role = COALESCE(@role, role)
+        OUTPUT INSERTED.id, INSERTED.name, INSERTED.avatar, INSERTED.color, INSERTED.role
+        WHERE id = @id
+      `);
+
+    if (result.recordset.length === 0) {
       return res.status(404).json({ error: 'Perfil no encontrado.' });
     }
-    res.json({ profile: rows[0] });
+    res.json({ profile: result.recordset[0] });
   } catch (err) {
     console.error('Error updating profile:', err);
     res.status(500).json({ error: 'No se pudo actualizar el perfil.' });
@@ -165,25 +175,55 @@ app.post('/api/profiles/:id/progress', requireAuth, async (req, res) => {
     const passed = ratio >= 0.6;
     const xp = safeScore * 20 + (passed ? 50 : 10);
 
-    await pool.query(
-      `INSERT INTO practice_sessions (profile_id, module_id, score, total, xp_earned)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [id, moduleId, safeScore, safeTotal, xp]
-    );
+    const pool = await getPool();
 
-    await pool.query(
-      `INSERT INTO module_progress (profile_id, module_id, completed, best_score, total_questions, xp_earned, completed_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $3 THEN NOW() ELSE NULL END, NOW())
-       ON CONFLICT (profile_id, module_id)
-       DO UPDATE SET
-         completed = module_progress.completed OR EXCLUDED.completed,
-         best_score = GREATEST(module_progress.best_score, EXCLUDED.best_score),
-         total_questions = EXCLUDED.total_questions,
-         xp_earned = GREATEST(module_progress.xp_earned, EXCLUDED.xp_earned),
-         completed_at = COALESCE(module_progress.completed_at, EXCLUDED.completed_at),
-         updated_at = NOW()`,
-      [id, moduleId, passed, safeScore, safeTotal, xp]
-    );
+    await pool
+      .request()
+      .input('profileId', sql.Int, id)
+      .input('moduleId', sql.NVarChar(32), moduleId.trim())
+      .input('score', sql.Int, safeScore)
+      .input('total', sql.Int, safeTotal)
+      .input('xp', sql.Int, xp)
+      .query(`
+        INSERT INTO dbo.practice_sessions (profile_id, module_id, score, total, xp_earned)
+        VALUES (@profileId, @moduleId, @score, @total, @xp)
+      `);
+
+    await pool
+      .request()
+      .input('profileId', sql.Int, id)
+      .input('moduleId', sql.NVarChar(32), moduleId.trim())
+      .input('completed', sql.Bit, passed ? 1 : 0)
+      .input('bestScore', sql.Int, safeScore)
+      .input('totalQuestions', sql.Int, safeTotal)
+      .input('xp', sql.Int, xp)
+      .query(`
+        IF EXISTS (
+          SELECT 1 FROM dbo.module_progress
+          WHERE profile_id = @profileId AND module_id = @moduleId
+        )
+        BEGIN
+          UPDATE dbo.module_progress
+          SET completed = CASE WHEN completed = 1 OR @completed = 1 THEN 1 ELSE 0 END,
+              best_score = CASE WHEN @bestScore > best_score THEN @bestScore ELSE best_score END,
+              total_questions = @totalQuestions,
+              xp_earned = CASE WHEN @xp > xp_earned THEN @xp ELSE xp_earned END,
+              completed_at = COALESCE(completed_at, CASE WHEN @completed = 1 THEN SYSUTCDATETIME() ELSE NULL END),
+              updated_at = SYSUTCDATETIME()
+          WHERE profile_id = @profileId AND module_id = @moduleId;
+        END
+        ELSE
+        BEGIN
+          INSERT INTO dbo.module_progress (
+            profile_id, module_id, completed, best_score, total_questions, xp_earned, completed_at, updated_at
+          )
+          VALUES (
+            @profileId, @moduleId, @completed, @bestScore, @totalQuestions, @xp,
+            CASE WHEN @completed = 1 THEN SYSUTCDATETIME() ELSE NULL END,
+            SYSUTCDATETIME()
+          );
+        END
+      `);
 
     const stats = await computeProfileStats(id);
     res.json({ passed, xpEarned: xp, stats });
@@ -204,16 +244,16 @@ app.get('*', (req, res) => {
 });
 
 async function start() {
-  let retries = 10;
+  let retries = 15;
   while (retries > 0) {
     try {
       await initDatabase();
-      console.log('✅ Base de datos PostgreSQL conectada e inicializada.');
+      console.log('✅ Base de datos SQL Server conectada e inicializada.');
       break;
     } catch (err) {
       retries -= 1;
-      console.log(`⏳ Esperando a PostgreSQL... (${retries} intentos restantes): ${err.message}`);
-      await new Promise((r) => setTimeout(r, 2000));
+      console.log(`⏳ Esperando a SQL Server... (${retries} intentos restantes): ${err.message}`);
+      await new Promise((r) => setTimeout(r, 3000));
     }
   }
 
