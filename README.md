@@ -1,45 +1,57 @@
 # Inglés en Familia — Puente Español → Inglés
 
-Aplicación web personal dockerizada con **SQL Server 2022**, diseñada para estudiar inglés en familia (4 perfiles) usando el español como puente mental, con audio de pronunciación integrado y retos interactivos en los **18 módulos (Fases 0 a 4)**.
+Aplicación web familiar dockerizada y ultraligera (**1 solo contenedor con SQLite en local**, lista para desplegar **gratis 24/7 desde GitHub en Render + Turso**).
 
 ## Características
-- **Contraseña familiar única** (`FAMILY_PASSWORD` en `.env`, por defecto `familia2026`).
-- **4 perfiles personalizables** (nombre, avatar y color) guardados en SQL Server.
-- **Temario completo (Fases 0 a 4 — 18 módulos):** El Puente desde el Español, La Diferencia Clave, Frases de Alta Frecuencia con audio (`1.0x` y `lento`), Práctica en Familia y Retos interactivos (opción múltiple, constructor de frases y listening).
-- **Progreso, XP, rachas y tablero familiar** persistidos en SQL Server (`mcr.microsoft.com/mssql/server:2022-latest`, reutilizando tu imagen local) con volumen Docker (`sqldata`).
-- **Un solo puerto (`3000`)** para publicar fácilmente a toda la familia con `ngrok`.
+- **Contraseña familiar única** (`FAMILY_PASSWORD`) + **4 perfiles personalizables**.
+- **Temario (18 módulos · Fases 0–4):** Atajo Mental, Puente desde el Español, Fórmula LEGO (`+`, `−`, `?`), transformador en vivo con audio, trampas típicas, práctica en familia y retos interactivos.
+- **Matriz de Verbos (2.505 verbos):** ordenados por frecuencia de uso (`#1 be` → `#2505`), guía desde el español, audio, autoevaluación inline tapando columnas y práctica configurable (`10 / 25 / 50 / 100 / 200`).
+- **Vocabulario y Gramática (556 palabras):** sustantivos, adjetivos, adverbios, preposiciones, conectores, pronombres y expresiones con autoevaluación y práctica configurable.
+- **Evaluación Integral (30 / 60 / 100 preguntas):** evalúa los 3 pilares con nota sobre 100, desglose por área, historial y tablero familiar.
 
-## Puesta en marcha con Docker
+---
 
-1. (Opcional) Edita el archivo `.env` para cambiar `FAMILY_PASSWORD` si quieres otra contraseña familiar.
-2. Levanta SQL Server y la aplicación:
-   ```powershell
-   docker compose up -d --build
-   ```
-3. Abre en tu navegador:
-   ```text
-   http://localhost:3000
-   ```
-
-## Publicar para los 4 con ngrok
-
-Con la aplicación corriendo en Docker en el puerto `3000`, ejecuta en una terminal:
+## 1. Ejecutar en local con Docker (1 solo contenedor, ~60 MB RAM)
 
 ```powershell
-ngrok http 3000
-```
-
-Comparte la URL `https://xxxx.ngrok-free.app` que te muestre `ngrok` junto con la contraseña familiar (`FAMILY_PASSWORD`) y cada miembro elige su perfil desde su móvil, tablet u ordenador.
-
-## Comandos útiles
-
-```powershell
-# Ver logs de la app y SQL Server
-docker compose logs -f
-
-# Detener (mantiene los datos guardados en SQL Server)
-docker compose down
-
-# Reiniciar tras editar algún módulo
 docker compose up -d --build
 ```
+Abre **http://localhost:3000** (contraseña por defecto: `familia2026`).
+
+Para reiniciar desde cero (borrar progreso local):
+```powershell
+docker compose down -v
+docker compose up -d
+```
+
+---
+
+## 2. Publicar GRATIS 24/7 desde GitHub (Render + Turso)
+
+Así puedes **apagar tu PC** y usar la app desde cualquier móvil u ordenador con URL fija HTTPS:
+
+### Paso A — Crear tu base de datos gratuita en Turso (SQLite en la nube)
+1. Crea una cuenta gratuita en [turso.tech](https://turso.tech) (puedes entrar con GitHub).
+2. Crea una base de datos llamada `ingles-familia`.
+3. Copia dos valores del panel de Turso:
+   - **`TURSO_DATABASE_URL`** (ej. `libsql://ingles-familia-tuusuario.turso.io`)
+   - **`TURSO_AUTH_TOKEN`** (pulsa *Create Token* → sin expiración o largo plazo).
+
+### Paso B — Subir el proyecto a tu GitHub
+```powershell
+git init
+git add .
+git commit -m "Ingles en Familia v1"
+git branch -M main
+git remote add origin https://github.com/TU_USUARIO/proyecto-ingles-familia.git
+git push -u origin main
+```
+
+### Paso C — Desplegar en Render (capa gratuita)
+1. Entra a [render.com](https://render.com) con tu cuenta de GitHub.
+2. Pulsa **New → Blueprint** y elige tu repositorio `proyecto-ingles-familia` (Render detectará automáticamente `render.yaml`).
+3. Introduce las 3 variables que te pedirá:
+   - `FAMILY_PASSWORD` (la contraseña para tu familia)
+   - `TURSO_DATABASE_URL`
+   - `TURSO_AUTH_TOKEN`
+4. Pulsa **Apply** y en ~2 minutos tendrás tu URL fija `https://ingles-en-familia.onrender.com` funcionando 24/7.

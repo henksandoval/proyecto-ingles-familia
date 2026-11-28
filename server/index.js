@@ -3,7 +3,7 @@ import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getPool, initDatabase, computeProfileStats, sql } from './db.js';
+import { db, initDatabase, computeProfileStats, getDbMode } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,9 +45,8 @@ function requireAuth(req, res, next) {
 // Healthcheck
 app.get('/api/health', async (_req, res) => {
   try {
-    const pool = await getPool();
-    await pool.request().query('SELECT 1 AS ok');
-    res.json({ ok: true, database: 'sqlserver-connected' });
+    await db.execute('SELECT 1 AS ok');
+    res.json({ ok: true, database: getDbMode() });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -82,15 +81,20 @@ app.post('/api/auth/logout', (_req, res) => {
 // Profiles & Family Dashboard
 app.get('/api/profiles', requireAuth, async (_req, res) => {
   try {
-    const pool = await getPool();
-    const { recordset } = await pool.request().query(
-      'SELECT id, name, avatar, color, role, created_at FROM dbo.profiles ORDER BY id ASC'
+    const { rows } = await db.execute(
+      'SELECT id, name, avatar, color, role, created_at FROM profiles ORDER BY id ASC'
     );
     const enriched = await Promise.all(
-      recordset.map(async (profile) => {
-        const stats = await computeProfileStats(profile.id);
+      rows.map(async (profile) => {
+        const id = Number(profile.id);
+        const stats = await computeProfileStats(id);
         return {
-          ...profile,
+          id,
+          name: profile.name,
+          avatar: profile.avatar,
+          color: profile.color,
+          role: profile.role,
+          created_at: profile.created_at,
           totalXp: stats.totalXp,
           completedModules: stats.completedModules,
           streak: stats.streak,
@@ -116,28 +120,22 @@ app.patch('/api/profiles/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'El nombre no puede estar vacío.' });
     }
 
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('id', sql.Int, id)
-      .input('name', sql.NVarChar(60), trimmedName)
-      .input('avatar', sql.NVarChar(16), avatar || null)
-      .input('color', sql.NVarChar(32), color || null)
-      .input('role', sql.NVarChar(32), role || null)
-      .query(`
-        UPDATE dbo.profiles
-        SET name = @name,
-            avatar = COALESCE(@avatar, avatar),
-            color = COALESCE(@color, color),
-            role = COALESCE(@role, role)
-        OUTPUT INSERTED.id, INSERTED.name, INSERTED.avatar, INSERTED.color, INSERTED.role
-        WHERE id = @id
-      `);
+    const result = await db.execute({
+      sql: `UPDATE profiles
+            SET name = ?,
+                avatar = COALESCE(?, avatar),
+                color = COALESCE(?, color),
+                role = COALESCE(?, role)
+            WHERE id = ?
+            RETURNING id, name, avatar, color, role`,
+      args: [trimmedName, avatar || null, color || null, role || null, id],
+    });
 
-    if (result.recordset.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Perfil no encontrado.' });
     }
-    res.json({ profile: result.recordset[0] });
+    const p = result.rows[0];
+    res.json({ profile: { id: Number(p.id), name: p.name, avatar: p.avatar, color: p.color, role: p.role } });
   } catch (err) {
     console.error('Error updating profile:', err);
     res.status(500).json({ error: 'No se pudo actualizar el perfil.' });
@@ -171,59 +169,31 @@ app.post('/api/profiles/:id/progress', requireAuth, async (req, res) => {
 
     const safeTotal = Math.max(1, Number(total) || 1);
     const safeScore = Math.max(0, Math.min(safeTotal, Number(score) || 0));
-    const ratio = safeScore / safeTotal;
-    const passed = ratio >= 0.6;
+    const passed = safeScore / safeTotal >= 0.6;
     const xp = safeScore * 20 + (passed ? 50 : 10);
 
-    const pool = await getPool();
-
-    await pool
-      .request()
-      .input('profileId', sql.Int, id)
-      .input('moduleId', sql.NVarChar(32), moduleId.trim())
-      .input('score', sql.Int, safeScore)
-      .input('total', sql.Int, safeTotal)
-      .input('xp', sql.Int, xp)
-      .query(`
-        INSERT INTO dbo.practice_sessions (profile_id, module_id, score, total, xp_earned)
-        VALUES (@profileId, @moduleId, @score, @total, @xp)
-      `);
-
-    await pool
-      .request()
-      .input('profileId', sql.Int, id)
-      .input('moduleId', sql.NVarChar(32), moduleId.trim())
-      .input('completed', sql.Bit, passed ? 1 : 0)
-      .input('bestScore', sql.Int, safeScore)
-      .input('totalQuestions', sql.Int, safeTotal)
-      .input('xp', sql.Int, xp)
-      .query(`
-        IF EXISTS (
-          SELECT 1 FROM dbo.module_progress
-          WHERE profile_id = @profileId AND module_id = @moduleId
-        )
-        BEGIN
-          UPDATE dbo.module_progress
-          SET completed = CASE WHEN completed = 1 OR @completed = 1 THEN 1 ELSE 0 END,
-              best_score = CASE WHEN @bestScore > best_score THEN @bestScore ELSE best_score END,
-              total_questions = @totalQuestions,
-              xp_earned = CASE WHEN @xp > xp_earned THEN @xp ELSE xp_earned END,
-              completed_at = COALESCE(completed_at, CASE WHEN @completed = 1 THEN SYSUTCDATETIME() ELSE NULL END),
-              updated_at = SYSUTCDATETIME()
-          WHERE profile_id = @profileId AND module_id = @moduleId;
-        END
-        ELSE
-        BEGIN
-          INSERT INTO dbo.module_progress (
-            profile_id, module_id, completed, best_score, total_questions, xp_earned, completed_at, updated_at
-          )
-          VALUES (
-            @profileId, @moduleId, @completed, @bestScore, @totalQuestions, @xp,
-            CASE WHEN @completed = 1 THEN SYSUTCDATETIME() ELSE NULL END,
-            SYSUTCDATETIME()
-          );
-        END
-      `);
+    await db.batch(
+      [
+        {
+          sql: `INSERT INTO practice_sessions (profile_id, module_id, score, total, xp_earned)
+                VALUES (?, ?, ?, ?, ?)`,
+          args: [id, moduleId.trim(), safeScore, safeTotal, xp],
+        },
+        {
+          sql: `INSERT INTO module_progress (profile_id, module_id, completed, best_score, total_questions, xp_earned, completed_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, datetime('now'))
+                ON CONFLICT(profile_id, module_id) DO UPDATE SET
+                  completed = MAX(module_progress.completed, excluded.completed),
+                  best_score = MAX(module_progress.best_score, excluded.best_score),
+                  total_questions = excluded.total_questions,
+                  xp_earned = MAX(module_progress.xp_earned, excluded.xp_earned),
+                  completed_at = COALESCE(module_progress.completed_at, excluded.completed_at),
+                  updated_at = datetime('now')`,
+          args: [id, moduleId.trim(), passed ? 1 : 0, safeScore, safeTotal, xp, passed ? 1 : 0],
+        },
+      ],
+      'write'
+    );
 
     const stats = await computeProfileStats(id);
     res.json({ passed, xpEarned: xp, stats });
@@ -237,34 +207,42 @@ app.post('/api/profiles/:id/progress', requireAuth, async (req, res) => {
 app.get('/api/verbs', requireAuth, async (req, res) => {
   try {
     const profileId = Number(req.query.profileId) || 0;
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .query(`
-        SELECT
-          v.id,
-          v.base,
-          v.spanish,
-          v.third_person AS thirdPerson,
-          v.past,
-          v.participle,
-          v.gerund,
-          v.is_irregular AS isIrregular,
-          v.category,
-          v.icon,
-          v.image_url AS imageUrl,
-          v.rank_order AS rankOrder,
-          COALESCE(vp.status, N'learning') AS status
-        FROM dbo.verbs v
-        LEFT JOIN dbo.verb_progress vp
-          ON vp.verb_id = v.id AND vp.profile_id = @profileId
-        ORDER BY v.rank_order ASC, v.base ASC
-      `);
+    const result = await db.execute({
+      sql: `SELECT
+              v.id,
+              v.base,
+              v.spanish,
+              v.third_person AS thirdPerson,
+              v.past,
+              v.participle,
+              v.gerund,
+              v.is_irregular AS isIrregular,
+              v.category,
+              v.icon,
+              v.image_url AS imageUrl,
+              v.rank_order AS rankOrder,
+              COALESCE(vp.status, 'learning') AS status
+            FROM verbs v
+            LEFT JOIN verb_progress vp
+              ON vp.verb_id = v.id AND vp.profile_id = ?
+            ORDER BY v.rank_order ASC, v.base ASC`,
+      args: [profileId],
+    });
 
-    const verbs = result.recordset.map((r) => ({
-      ...r,
+    const verbs = result.rows.map((r) => ({
+      id: Number(r.id),
+      base: r.base,
+      spanish: r.spanish,
+      thirdPerson: r.thirdPerson,
+      past: r.past,
+      participle: r.participle,
+      gerund: r.gerund,
       isIrregular: Boolean(r.isIrregular),
+      category: r.category,
+      icon: r.icon,
+      imageUrl: r.imageUrl,
+      rankOrder: Number(r.rankOrder),
+      status: r.status,
     }));
 
     res.json({ verbs, total: verbs.length });
@@ -295,32 +273,45 @@ app.post('/api/verbs', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'El verbo base y su significado en español son obligatorios.' });
     }
 
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('base', sql.NVarChar(64), cleanBase)
-      .input('spanish', sql.NVarChar(160), cleanSpanish)
-      .input('thirdPerson', sql.NVarChar(64), (thirdPerson || `${cleanBase}s`).trim().slice(0, 64))
-      .input('past', sql.NVarChar(64), (past || `${cleanBase}ed`).trim().slice(0, 64))
-      .input('participle', sql.NVarChar(64), (participle || past || `${cleanBase}ed`).trim().slice(0, 64))
-      .input('gerund', sql.NVarChar(64), (gerund || `${cleanBase}ing`).trim().slice(0, 64))
-      .input('isIrregular', sql.Bit, isIrregular ? 1 : 0)
-      .input('category', sql.NVarChar(40), (category || 'Personalizado').trim().slice(0, 40))
-      .input('icon', sql.NVarChar(16), (icon || '📘').trim().slice(0, 16))
-      .input('imageUrl', sql.NVarChar(500), imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
-      .query(`
-        INSERT INTO dbo.verbs (base, spanish, third_person, past, participle, gerund, is_irregular, category, icon, image_url, rank_order)
-        OUTPUT INSERTED.id, INSERTED.base, INSERTED.spanish, INSERTED.third_person AS thirdPerson,
-               INSERTED.past, INSERTED.participle, INSERTED.gerund, INSERTED.is_irregular AS isIrregular,
-               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl, INSERTED.rank_order AS rankOrder
-        VALUES (@base, @spanish, @thirdPerson, @past, @participle, @gerund, @isIrregular, @category, @icon, @imageUrl, 9999)
-      `);
+    const result = await db.execute({
+      sql: `INSERT INTO verbs (base, spanish, third_person, past, participle, gerund, is_irregular, category, icon, image_url, rank_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9999)
+            RETURNING id, base, spanish, third_person AS thirdPerson, past, participle, gerund,
+                      is_irregular AS isIrregular, category, icon, image_url AS imageUrl, rank_order AS rankOrder`,
+      args: [
+        cleanBase,
+        cleanSpanish,
+        (thirdPerson || `${cleanBase}s`).trim().slice(0, 64),
+        (past || `${cleanBase}ed`).trim().slice(0, 64),
+        (participle || past || `${cleanBase}ed`).trim().slice(0, 64),
+        (gerund || `${cleanBase}ing`).trim().slice(0, 64),
+        isIrregular ? 1 : 0,
+        (category || 'Personalizado').trim().slice(0, 40),
+        (icon || '📘').trim().slice(0, 16),
+        imageUrl ? String(imageUrl).trim().slice(0, 500) : null,
+      ],
+    });
 
+    const v = result.rows[0];
     res.status(201).json({
-      verb: { ...result.recordset[0], isIrregular: Boolean(result.recordset[0].isIrregular), status: 'learning' },
+      verb: {
+        id: Number(v.id),
+        base: v.base,
+        spanish: v.spanish,
+        thirdPerson: v.thirdPerson,
+        past: v.past,
+        participle: v.participle,
+        gerund: v.gerund,
+        isIrregular: Boolean(v.isIrregular),
+        category: v.category,
+        icon: v.icon,
+        imageUrl: v.imageUrl,
+        rankOrder: Number(v.rankOrder),
+        status: 'learning',
+      },
     });
   } catch (err) {
-    if (err.number === 2627 || err.number === 2601) {
+    if (String(err.message || '').includes('UNIQUE')) {
       return res.status(409).json({ error: 'Ese verbo ya existe en la tabla.' });
     }
     console.error('Error creating verb:', err);
@@ -335,30 +326,45 @@ app.patch('/api/verbs/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'ID de verbo inválido.' });
     }
     const { spanish, icon, imageUrl, category } = req.body || {};
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('id', sql.Int, id)
-      .input('spanish', sql.NVarChar(160), typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null)
-      .input('icon', sql.NVarChar(16), typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null)
-      .input('imageUrl', sql.NVarChar(500), imageUrl === '' ? '' : imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
-      .input('category', sql.NVarChar(40), typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null)
-      .query(`
-        UPDATE dbo.verbs
-        SET spanish = COALESCE(@spanish, spanish),
-            icon = COALESCE(@icon, icon),
-            image_url = CASE WHEN @imageUrl IS NULL THEN image_url WHEN @imageUrl = N'' THEN NULL ELSE @imageUrl END,
-            category = COALESCE(@category, category)
-        OUTPUT INSERTED.id, INSERTED.base, INSERTED.spanish, INSERTED.third_person AS thirdPerson,
-               INSERTED.past, INSERTED.participle, INSERTED.gerund, INSERTED.is_irregular AS isIrregular,
-               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl
-        WHERE id = @id
-      `);
+    const result = await db.execute({
+      sql: `UPDATE verbs
+            SET spanish = COALESCE(?, spanish),
+                icon = COALESCE(?, icon),
+                image_url = CASE WHEN ? IS NULL THEN image_url WHEN ? = '' THEN NULL ELSE ? END,
+                category = COALESCE(?, category)
+            WHERE id = ?
+            RETURNING id, base, spanish, third_person AS thirdPerson, past, participle, gerund,
+                      is_irregular AS isIrregular, category, icon, image_url AS imageUrl`,
+      args: [
+        typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null,
+        typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null,
+        imageUrl === undefined ? null : String(imageUrl).trim().slice(0, 500),
+        imageUrl === undefined ? null : String(imageUrl).trim().slice(0, 500),
+        imageUrl === undefined ? null : String(imageUrl).trim().slice(0, 500),
+        typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null,
+        id,
+      ],
+    });
 
-    if (result.recordset.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Verbo no encontrado.' });
     }
-    res.json({ verb: result.recordset[0] });
+    const v = result.rows[0];
+    res.json({
+      verb: {
+        id: Number(v.id),
+        base: v.base,
+        spanish: v.spanish,
+        thirdPerson: v.thirdPerson,
+        past: v.past,
+        participle: v.participle,
+        gerund: v.gerund,
+        isIrregular: Boolean(v.isIrregular),
+        category: v.category,
+        icon: v.icon,
+        imageUrl: v.imageUrl,
+      },
+    });
   } catch (err) {
     console.error('Error updating verb:', err);
     res.status(500).json({ error: 'No se pudo actualizar el verbo.' });
@@ -375,25 +381,14 @@ app.put('/api/profiles/:id/verbs/:verbId', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Parámetros inválidos.' });
     }
 
-    const pool = await getPool();
-    await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .input('verbId', sql.Int, verbId)
-      .input('status', sql.NVarChar(20), status)
-      .query(`
-        IF EXISTS (SELECT 1 FROM dbo.verb_progress WHERE profile_id = @profileId AND verb_id = @verbId)
-        BEGIN
-          UPDATE dbo.verb_progress
-          SET status = @status, updated_at = SYSUTCDATETIME()
-          WHERE profile_id = @profileId AND verb_id = @verbId;
-        END
-        ELSE
-        BEGIN
-          INSERT INTO dbo.verb_progress (profile_id, verb_id, status, updated_at)
-          VALUES (@profileId, @verbId, @status, SYSUTCDATETIME());
-        END
-      `);
+    await db.execute({
+      sql: `INSERT INTO verb_progress (profile_id, verb_id, status, updated_at)
+            VALUES (?, ?, ?, datetime('now'))
+            ON CONFLICT(profile_id, verb_id) DO UPDATE SET
+              status = excluded.status,
+              updated_at = datetime('now')`,
+      args: [profileId, verbId, status],
+    });
 
     const stats = await computeProfileStats(profileId);
     res.json({ ok: true, status, stats });
@@ -407,29 +402,39 @@ app.put('/api/profiles/:id/verbs/:verbId', requireAuth, async (req, res) => {
 app.get('/api/vocab', requireAuth, async (req, res) => {
   try {
     const profileId = Number(req.query.profileId) || 0;
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .query(`
-        SELECT
-          v.id,
-          v.word,
-          v.spanish,
-          v.word_type AS wordType,
-          v.category,
-          v.icon,
-          v.image_url AS imageUrl,
-          v.example_en AS exampleEn,
-          v.rank_order AS rankOrder,
-          COALESCE(vp.status, N'learning') AS status
-        FROM dbo.vocabulary v
-        LEFT JOIN dbo.vocab_progress vp
-          ON vp.vocab_id = v.id AND vp.profile_id = @profileId
-        ORDER BY v.rank_order ASC, v.word ASC
-      `);
+    const result = await db.execute({
+      sql: `SELECT
+              v.id,
+              v.word,
+              v.spanish,
+              v.word_type AS wordType,
+              v.category,
+              v.icon,
+              v.image_url AS imageUrl,
+              v.example_en AS exampleEn,
+              v.rank_order AS rankOrder,
+              COALESCE(vp.status, 'learning') AS status
+            FROM vocabulary v
+            LEFT JOIN vocab_progress vp
+              ON vp.vocab_id = v.id AND vp.profile_id = ?
+            ORDER BY v.rank_order ASC, v.word ASC`,
+      args: [profileId],
+    });
 
-    res.json({ words: result.recordset, total: result.recordset.length });
+    const words = result.rows.map((r) => ({
+      id: Number(r.id),
+      word: r.word,
+      spanish: r.spanish,
+      wordType: r.wordType,
+      category: r.category,
+      icon: r.icon,
+      imageUrl: r.imageUrl,
+      exampleEn: r.exampleEn,
+      rankOrder: Number(r.rankOrder),
+      status: r.status,
+    }));
+
+    res.json({ words, total: words.length });
   } catch (err) {
     console.error('Error fetching vocabulary:', err);
     res.status(500).json({ error: 'No se pudo cargar el vocabulario.' });
@@ -445,27 +450,39 @@ app.post('/api/vocab', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'La palabra en inglés y su significado en español son obligatorios.' });
     }
 
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('word', sql.NVarChar(80), cleanWord)
-      .input('spanish', sql.NVarChar(160), cleanSpanish)
-      .input('wordType', sql.NVarChar(32), (wordType || 'Sustantivo').trim().slice(0, 32))
-      .input('category', sql.NVarChar(40), (category || 'Personalizado').trim().slice(0, 40))
-      .input('icon', sql.NVarChar(16), (icon || '📘').trim().slice(0, 16))
-      .input('imageUrl', sql.NVarChar(500), imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
-      .input('exampleEn', sql.NVarChar(240), exampleEn ? String(exampleEn).trim().slice(0, 240) : null)
-      .query(`
-        INSERT INTO dbo.vocabulary (word, spanish, word_type, category, icon, image_url, example_en, rank_order)
-        OUTPUT INSERTED.id, INSERTED.word, INSERTED.spanish, INSERTED.word_type AS wordType,
-               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl,
-               INSERTED.example_en AS exampleEn, INSERTED.rank_order AS rankOrder
-        VALUES (@word, @spanish, @wordType, @category, @icon, @imageUrl, @exampleEn, 9999)
-      `);
+    const result = await db.execute({
+      sql: `INSERT INTO vocabulary (word, spanish, word_type, category, icon, image_url, example_en, rank_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 9999)
+            RETURNING id, word, spanish, word_type AS wordType, category, icon, image_url AS imageUrl,
+                      example_en AS exampleEn, rank_order AS rankOrder`,
+      args: [
+        cleanWord,
+        cleanSpanish,
+        (wordType || 'Sustantivo').trim().slice(0, 32),
+        (category || 'Personalizado').trim().slice(0, 40),
+        (icon || '📘').trim().slice(0, 16),
+        imageUrl ? String(imageUrl).trim().slice(0, 500) : null,
+        exampleEn ? String(exampleEn).trim().slice(0, 240) : null,
+      ],
+    });
 
-    res.status(201).json({ word: { ...result.recordset[0], status: 'learning' } });
+    const w = result.rows[0];
+    res.status(201).json({
+      word: {
+        id: Number(w.id),
+        word: w.word,
+        spanish: w.spanish,
+        wordType: w.wordType,
+        category: w.category,
+        icon: w.icon,
+        imageUrl: w.imageUrl,
+        exampleEn: w.exampleEn,
+        rankOrder: Number(w.rankOrder),
+        status: 'learning',
+      },
+    });
   } catch (err) {
-    if (err.number === 2627 || err.number === 2601) {
+    if (String(err.message || '').includes('UNIQUE')) {
       return res.status(409).json({ error: 'Esa palabra ya existe en el vocabulario.' });
     }
     console.error('Error creating vocab word:', err);
@@ -480,34 +497,52 @@ app.patch('/api/vocab/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'ID inválido.' });
     }
     const { spanish, wordType, category, icon, imageUrl, exampleEn } = req.body || {};
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('id', sql.Int, id)
-      .input('spanish', sql.NVarChar(160), typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null)
-      .input('wordType', sql.NVarChar(32), typeof wordType === 'string' && wordType.trim() ? wordType.trim().slice(0, 32) : null)
-      .input('category', sql.NVarChar(40), typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null)
-      .input('icon', sql.NVarChar(16), typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null)
-      .input('imageUrl', sql.NVarChar(500), imageUrl === '' ? '' : imageUrl ? String(imageUrl).trim().slice(0, 500) : null)
-      .input('exampleEn', sql.NVarChar(240), exampleEn === '' ? '' : exampleEn ? String(exampleEn).trim().slice(0, 240) : null)
-      .query(`
-        UPDATE dbo.vocabulary
-        SET spanish = COALESCE(@spanish, spanish),
-            word_type = COALESCE(@wordType, word_type),
-            category = COALESCE(@category, category),
-            icon = COALESCE(@icon, icon),
-            image_url = CASE WHEN @imageUrl IS NULL THEN image_url WHEN @imageUrl = N'' THEN NULL ELSE @imageUrl END,
-            example_en = CASE WHEN @exampleEn IS NULL THEN example_en WHEN @exampleEn = N'' THEN NULL ELSE @exampleEn END
-        OUTPUT INSERTED.id, INSERTED.word, INSERTED.spanish, INSERTED.word_type AS wordType,
-               INSERTED.category, INSERTED.icon, INSERTED.image_url AS imageUrl,
-               INSERTED.example_en AS exampleEn, INSERTED.rank_order AS rankOrder
-        WHERE id = @id
-      `);
+    const imgVal = imageUrl === undefined ? null : String(imageUrl).trim().slice(0, 500);
+    const exVal = exampleEn === undefined ? null : String(exampleEn).trim().slice(0, 240);
 
-    if (result.recordset.length === 0) {
+    const result = await db.execute({
+      sql: `UPDATE vocabulary
+            SET spanish = COALESCE(?, spanish),
+                word_type = COALESCE(?, word_type),
+                category = COALESCE(?, category),
+                icon = COALESCE(?, icon),
+                image_url = CASE WHEN ? IS NULL THEN image_url WHEN ? = '' THEN NULL ELSE ? END,
+                example_en = CASE WHEN ? IS NULL THEN example_en WHEN ? = '' THEN NULL ELSE ? END
+            WHERE id = ?
+            RETURNING id, word, spanish, word_type AS wordType, category, icon, image_url AS imageUrl,
+                      example_en AS exampleEn, rank_order AS rankOrder`,
+      args: [
+        typeof spanish === 'string' && spanish.trim() ? spanish.trim().slice(0, 160) : null,
+        typeof wordType === 'string' && wordType.trim() ? wordType.trim().slice(0, 32) : null,
+        typeof category === 'string' && category.trim() ? category.trim().slice(0, 40) : null,
+        typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 16) : null,
+        imgVal,
+        imgVal,
+        imgVal,
+        exVal,
+        exVal,
+        exVal,
+        id,
+      ],
+    });
+
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Palabra no encontrada.' });
     }
-    res.json({ word: result.recordset[0] });
+    const w = result.rows[0];
+    res.json({
+      word: {
+        id: Number(w.id),
+        word: w.word,
+        spanish: w.spanish,
+        wordType: w.wordType,
+        category: w.category,
+        icon: w.icon,
+        imageUrl: w.imageUrl,
+        exampleEn: w.exampleEn,
+        rankOrder: Number(w.rankOrder),
+      },
+    });
   } catch (err) {
     console.error('Error updating vocab word:', err);
     res.status(500).json({ error: 'No se pudo actualizar la palabra.' });
@@ -524,25 +559,14 @@ app.put('/api/profiles/:id/vocab/:vocabId', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Parámetros inválidos.' });
     }
 
-    const pool = await getPool();
-    await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .input('vocabId', sql.Int, vocabId)
-      .input('status', sql.NVarChar(20), status)
-      .query(`
-        IF EXISTS (SELECT 1 FROM dbo.vocab_progress WHERE profile_id = @profileId AND vocab_id = @vocabId)
-        BEGIN
-          UPDATE dbo.vocab_progress
-          SET status = @status, updated_at = SYSUTCDATETIME()
-          WHERE profile_id = @profileId AND vocab_id = @vocabId;
-        END
-        ELSE
-        BEGIN
-          INSERT INTO dbo.vocab_progress (profile_id, vocab_id, status, updated_at)
-          VALUES (@profileId, @vocabId, @status, SYSUTCDATETIME());
-        END
-      `);
+    await db.execute({
+      sql: `INSERT INTO vocab_progress (profile_id, vocab_id, status, updated_at)
+            VALUES (?, ?, ?, datetime('now'))
+            ON CONFLICT(profile_id, vocab_id) DO UPDATE SET
+              status = excluded.status,
+              updated_at = datetime('now')`,
+      args: [profileId, vocabId, status],
+    });
 
     const stats = await computeProfileStats(profileId);
     res.json({ ok: true, status, stats });
@@ -559,44 +583,62 @@ app.get('/api/profiles/:id/exams', requireAuth, async (req, res) => {
     if (!Number.isInteger(profileId) || profileId <= 0) {
       return res.status(400).json({ error: 'ID de perfil inválido.' });
     }
-    const pool = await getPool();
-    const historyRes = await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .query(`
-        SELECT TOP 30
-          id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
-          percentage, passed,
-          grammar_score AS grammarScore, grammar_total AS grammarTotal,
-          verbs_score AS verbsScore, verbs_total AS verbsTotal,
-          vocab_score AS vocabScore, vocab_total AS vocabTotal,
-          duration_seconds AS durationSeconds, xp_earned AS xpEarned,
-          created_at AS createdAt
-        FROM dbo.exam_attempts
-        WHERE profile_id = @profileId
-        ORDER BY created_at DESC
-      `);
 
-    const familyBestRes = await pool.request().query(`
-      SELECT
-        p.id, p.name, p.avatar,
-        COALESCE(MAX(e.percentage), 0) AS bestPercentage,
-        COUNT(e.id) AS attempts
-      FROM dbo.profiles p
-      LEFT JOIN dbo.exam_attempts e ON e.profile_id = p.id
-      GROUP BY p.id, p.name, p.avatar
-      ORDER BY bestPercentage DESC, p.id ASC
-    `);
+    const [historyRes, familyBestRes] = await Promise.all([
+      db.execute({
+        sql: `SELECT
+                id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
+                percentage, passed,
+                grammar_score AS grammarScore, grammar_total AS grammarTotal,
+                verbs_score AS verbsScore, verbs_total AS verbsTotal,
+                vocab_score AS vocabScore, vocab_total AS vocabTotal,
+                duration_seconds AS durationSeconds, xp_earned AS xpEarned,
+                created_at AS createdAt
+              FROM exam_attempts
+              WHERE profile_id = ?
+              ORDER BY created_at DESC
+              LIMIT 30`,
+        args: [profileId],
+      }),
+      db.execute(`
+        SELECT
+          p.id, p.name, p.avatar,
+          COALESCE(MAX(e.percentage), 0) AS bestPercentage,
+          COUNT(e.id) AS attempts
+        FROM profiles p
+        LEFT JOIN exam_attempts e ON e.profile_id = p.id
+        GROUP BY p.id, p.name, p.avatar
+        ORDER BY bestPercentage DESC, p.id ASC
+      `),
+    ]);
 
-    const attempts = historyRes.recordset.map((r) => ({
-      ...r,
+    const attempts = historyRes.rows.map((r) => ({
+      id: Number(r.id),
+      examSize: Number(r.examSize),
+      totalScore: Number(r.totalScore),
+      totalQuestions: Number(r.totalQuestions),
+      percentage: Number(r.percentage),
       passed: Boolean(r.passed),
+      grammarScore: Number(r.grammarScore),
+      grammarTotal: Number(r.grammarTotal),
+      verbsScore: Number(r.verbsScore),
+      verbsTotal: Number(r.verbsTotal),
+      vocabScore: Number(r.vocabScore),
+      vocabTotal: Number(r.vocabTotal),
+      durationSeconds: Number(r.durationSeconds),
+      xpEarned: Number(r.xpEarned),
+      createdAt: r.createdAt,
     }));
 
-    res.json({
-      attempts,
-      familyBoard: familyBestRes.recordset,
-    });
+    const familyBoard = familyBestRes.rows.map((r) => ({
+      id: Number(r.id),
+      name: r.name,
+      avatar: r.avatar,
+      bestPercentage: Number(r.bestPercentage),
+      attempts: Number(r.attempts),
+    }));
+
+    res.json({ attempts, familyBoard });
   } catch (err) {
     console.error('Error fetching exam history:', err);
     res.status(500).json({ error: 'No se pudo cargar el historial de evaluaciones.' });
@@ -628,46 +670,56 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
     const passed = percentage >= 70;
     const xpEarned = percentage >= 90 ? 200 : passed ? 120 : 40;
 
-    const pool = await getPool();
-    const insertRes = await pool
-      .request()
-      .input('profileId', sql.Int, profileId)
-      .input('examSize', sql.Int, Number(examSize) || safeTotal)
-      .input('totalScore', sql.Int, safeScore)
-      .input('totalQuestions', sql.Int, safeTotal)
-      .input('percentage', sql.Int, percentage)
-      .input('passed', sql.Bit, passed ? 1 : 0)
-      .input('grammarScore', sql.Int, Number(grammarScore) || 0)
-      .input('grammarTotal', sql.Int, Number(grammarTotal) || 0)
-      .input('verbsScore', sql.Int, Number(verbsScore) || 0)
-      .input('verbsTotal', sql.Int, Number(verbsTotal) || 0)
-      .input('vocabScore', sql.Int, Number(vocabScore) || 0)
-      .input('vocabTotal', sql.Int, Number(vocabTotal) || 0)
-      .input('durationSeconds', sql.Int, Math.max(0, Number(durationSeconds) || 0))
-      .input('xpEarned', sql.Int, xpEarned)
-      .query(`
-        INSERT INTO dbo.exam_attempts (
-          profile_id, exam_size, total_score, total_questions, percentage, passed,
-          grammar_score, grammar_total, verbs_score, verbs_total, vocab_score, vocab_total,
-          duration_seconds, xp_earned
-        )
-        OUTPUT INSERTED.id, INSERTED.exam_size AS examSize, INSERTED.total_score AS totalScore,
-               INSERTED.total_questions AS totalQuestions, INSERTED.percentage, INSERTED.passed,
-               INSERTED.grammar_score AS grammarScore, INSERTED.grammar_total AS grammarTotal,
-               INSERTED.verbs_score AS verbsScore, INSERTED.verbs_total AS verbsTotal,
-               INSERTED.vocab_score AS vocabScore, INSERTED.vocab_total AS vocabTotal,
-               INSERTED.duration_seconds AS durationSeconds, INSERTED.xp_earned AS xpEarned,
-               INSERTED.created_at AS createdAt
-        VALUES (
-          @profileId, @examSize, @totalScore, @totalQuestions, @percentage, @passed,
-          @grammarScore, @grammarTotal, @verbsScore, @verbsTotal, @vocabScore, @vocabTotal,
-          @durationSeconds, @xpEarned
-        )
-      `);
+    const insertRes = await db.execute({
+      sql: `INSERT INTO exam_attempts (
+              profile_id, exam_size, total_score, total_questions, percentage, passed,
+              grammar_score, grammar_total, verbs_score, verbs_total, vocab_score, vocab_total,
+              duration_seconds, xp_earned
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
+                      percentage, passed, grammar_score AS grammarScore, grammar_total AS grammarTotal,
+                      verbs_score AS verbsScore, verbs_total AS verbsTotal,
+                      vocab_score AS vocabScore, vocab_total AS vocabTotal,
+                      duration_seconds AS durationSeconds, xp_earned AS xpEarned, created_at AS createdAt`,
+      args: [
+        profileId,
+        Number(examSize) || safeTotal,
+        safeScore,
+        safeTotal,
+        percentage,
+        passed ? 1 : 0,
+        Number(grammarScore) || 0,
+        Number(grammarTotal) || 0,
+        Number(verbsScore) || 0,
+        Number(verbsTotal) || 0,
+        Number(vocabScore) || 0,
+        Number(vocabTotal) || 0,
+        Math.max(0, Number(durationSeconds) || 0),
+        xpEarned,
+      ],
+    });
 
+    const a = insertRes.rows[0];
     const stats = await computeProfileStats(profileId);
     res.status(201).json({
-      attempt: { ...insertRes.recordset[0], passed: Boolean(insertRes.recordset[0].passed) },
+      attempt: {
+        id: Number(a.id),
+        examSize: Number(a.examSize),
+        totalScore: Number(a.totalScore),
+        totalQuestions: Number(a.totalQuestions),
+        percentage: Number(a.percentage),
+        passed: Boolean(a.passed),
+        grammarScore: Number(a.grammarScore),
+        grammarTotal: Number(a.grammarTotal),
+        verbsScore: Number(a.verbsScore),
+        verbsTotal: Number(a.verbsTotal),
+        vocabScore: Number(a.vocabScore),
+        vocabTotal: Number(a.vocabTotal),
+        durationSeconds: Number(a.durationSeconds),
+        xpEarned: Number(a.xpEarned),
+        createdAt: a.createdAt,
+      },
       stats,
     });
   } catch (err) {
@@ -687,17 +739,12 @@ app.get('*', (req, res) => {
 });
 
 async function start() {
-  let retries = 15;
-  while (retries > 0) {
-    try {
-      await initDatabase();
-      console.log('✅ Base de datos SQL Server conectada e inicializada.');
-      break;
-    } catch (err) {
-      retries -= 1;
-      console.log(`⏳ Esperando a SQL Server... (${retries} intentos restantes):`, err?.message || err);
-      await new Promise((r) => setTimeout(r, 3000));
-    }
+  try {
+    await initDatabase();
+    console.log(`✅ Base de datos lista (${getDbMode()}).`);
+  } catch (err) {
+    console.error('❌ Error inicializando la base de datos:', err);
+    process.exit(1);
   }
 
   app.listen(PORT, '0.0.0.0', () => {

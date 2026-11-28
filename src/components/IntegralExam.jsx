@@ -581,7 +581,7 @@ export default function IntegralExam({ profile, onStatsChanged }) {
             <p className="text-xs text-slate-400 mt-1">{grade.message}</p>
             {lastSavedAttempt && (
               <p className="text-xs font-bold text-amber-300 mt-2">
-                +{lastSavedAttempt.xpEarned} XP guardados en SQL Server
+                +{lastSavedAttempt.xpEarned} XP guardados en tu perfil
               </p>
             )}
             {saving && <p className="text-xs text-slate-500 mt-2">Guardando resultado...</p>}
@@ -821,7 +821,7 @@ export default function IntegralExam({ profile, onStatsChanged }) {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">
             Tu Historial de Evaluaciones ({attempts.length})
           </h2>
-          <span className="text-xs text-slate-500">Guardado en SQL Server</span>
+          <span className="text-xs text-slate-500">Historial persistente</span>
         </div>
 
         {attempts.length === 0 ? (

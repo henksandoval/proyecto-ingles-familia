@@ -1,48 +1,22 @@
 services:
-  db:
-    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
-    pull_policy: if_not_present
-    container_name: ingles_familia_sqlserver
-    restart: unless-stopped
-    environment:
-      ACCEPT_EULA: "Y"
-      MSSQL_PID: "Developer"
-      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-InglesFamilia!2026}
-    volumes:
-      - sqldata:/var/opt/mssql
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" -b -o /dev/null || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 15
-      start_period: 15s
-
   app:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: ingles_familia_app
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     ports:
       - "${APP_PORT:-3000}:3000"
+    volumes:
+      - app_data:/app/data
     environment:
       NODE_ENV: production
       PORT: 3000
-      DB_HOST: db
-      DB_PORT: 1433
-      DB_NAME: ${MSSQL_DB:-ingles_familia}
-      DB_USER: sa
-      DB_PASSWORD: ${MSSQL_SA_PASSWORD:-InglesFamilia!2026}
+      TURSO_DATABASE_URL: ${TURSO_DATABASE_URL:-file:/app/data/ingles-familia.db}
+      TURSO_AUTH_TOKEN: ${TURSO_AUTH_TOKEN:-}
       FAMILY_PASSWORD: ${FAMILY_PASSWORD:-familia2026}
       SESSION_SECRET: ${SESSION_SECRET:-clave-secreta-ingles-familia-2026}
 
 volumes:
-  sqldata:
+  app_data:
     driver: local

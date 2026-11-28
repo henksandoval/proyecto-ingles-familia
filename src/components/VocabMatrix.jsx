@@ -409,7 +409,7 @@ export default function VocabMatrix({ profile, onStatsChanged }) {
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             Dominadas: <strong className="text-emerald-400">{masteredCount}</strong> · Por repasar:{' '}
-            <strong className="text-amber-300">{reviewCount}</strong> · Total en SQL Server:{' '}
+            <strong className="text-amber-300">{reviewCount}</strong> · Total en catálogo:{' '}
             <strong className="text-white">{words.length}</strong>
           </p>
         </div>
@@ -649,7 +649,7 @@ export default function VocabMatrix({ profile, onStatsChanged }) {
       {/* EXCEL-STYLE VOCAB TABLE */}
       {loading ? (
         <div className="rounded-2xl bg-slate-900 border border-slate-800 p-12 text-center text-slate-400 text-sm">
-          Cargando vocabulario desde SQL Server...
+          Cargando vocabulario...
         </div>
       ) : error ? (
         <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-6 text-rose-300 text-sm">
@@ -976,7 +976,7 @@ export default function VocabMatrix({ profile, onStatsChanged }) {
                 Cancelar
               </button>
               <button type="submit" disabled={formSaving} className="px-5 py-2 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer">
-                {formSaving ? 'Guardando...' : 'Guardar en SQL Server'}
+                {formSaving ? 'Guardando...' : 'Guardar palabra'}
               </button>
             </div>
           </form>

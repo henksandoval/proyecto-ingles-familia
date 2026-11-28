@@ -10,9 +10,9 @@
     "start": "node server/index.js"
   },
   "dependencies": {
+    "@libsql/client": "^0.14.0",
     "cookie-parser": "^1.4.7",
-    "express": "^4.21.2",
-    "mssql": "^11.0.1"
+    "express": "^4.21.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
