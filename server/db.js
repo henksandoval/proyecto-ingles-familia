@@ -102,6 +102,7 @@ export async function initDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
       exam_size INTEGER NOT NULL,
+      exam_type TEXT NOT NULL DEFAULT 'integral',
       total_score INTEGER NOT NULL,
       total_questions INTEGER NOT NULL,
       percentage INTEGER NOT NULL,
@@ -112,6 +113,10 @@ export async function initDatabase() {
       verbs_total INTEGER NOT NULL DEFAULT 0,
       vocab_score INTEGER NOT NULL DEFAULT 0,
       vocab_total INTEGER NOT NULL DEFAULT 0,
+      reading_score INTEGER NOT NULL DEFAULT 0,
+      reading_total INTEGER NOT NULL DEFAULT 0,
+      listening_score INTEGER NOT NULL DEFAULT 0,
+      listening_total INTEGER NOT NULL DEFAULT 0,
       duration_seconds INTEGER NOT NULL DEFAULT 0,
       xp_earned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -121,6 +126,22 @@ export async function initDatabase() {
   ];
 
   await db.batch(schemaStatements, 'write');
+
+  // Migración suave para bases existentes (añadir columnas de Reading/Listening si no existen)
+  const alterColumns = [
+    `ALTER TABLE exam_attempts ADD COLUMN exam_type TEXT NOT NULL DEFAULT 'integral'`,
+    `ALTER TABLE exam_attempts ADD COLUMN reading_score INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE exam_attempts ADD COLUMN reading_total INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE exam_attempts ADD COLUMN listening_score INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE exam_attempts ADD COLUMN listening_total INTEGER NOT NULL DEFAULT 0`,
+  ];
+  for (const stmt of alterColumns) {
+    try {
+      await db.execute(stmt);
+    } catch {
+      // La columna ya existe — ignorar
+    }
+  }
 
   // 1. Sembrar los 4 perfiles familiares si está vacío
   const profCount = await db.execute('SELECT COUNT(*) AS count FROM profiles');

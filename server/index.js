@@ -587,11 +587,14 @@ app.get('/api/profiles/:id/exams', requireAuth, async (req, res) => {
     const [historyRes, familyBestRes] = await Promise.all([
       db.execute({
         sql: `SELECT
-                id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
+                id, exam_size AS examSize, exam_type AS examType,
+                total_score AS totalScore, total_questions AS totalQuestions,
                 percentage, passed,
                 grammar_score AS grammarScore, grammar_total AS grammarTotal,
                 verbs_score AS verbsScore, verbs_total AS verbsTotal,
                 vocab_score AS vocabScore, vocab_total AS vocabTotal,
+                reading_score AS readingScore, reading_total AS readingTotal,
+                listening_score AS listeningScore, listening_total AS listeningTotal,
                 duration_seconds AS durationSeconds, xp_earned AS xpEarned,
                 created_at AS createdAt
               FROM exam_attempts
@@ -615,6 +618,7 @@ app.get('/api/profiles/:id/exams', requireAuth, async (req, res) => {
     const attempts = historyRes.rows.map((r) => ({
       id: Number(r.id),
       examSize: Number(r.examSize),
+      examType: r.examType || 'integral',
       totalScore: Number(r.totalScore),
       totalQuestions: Number(r.totalQuestions),
       percentage: Number(r.percentage),
@@ -625,6 +629,10 @@ app.get('/api/profiles/:id/exams', requireAuth, async (req, res) => {
       verbsTotal: Number(r.verbsTotal),
       vocabScore: Number(r.vocabScore),
       vocabTotal: Number(r.vocabTotal),
+      readingScore: Number(r.readingScore || 0),
+      readingTotal: Number(r.readingTotal || 0),
+      listeningScore: Number(r.listeningScore || 0),
+      listeningTotal: Number(r.listeningTotal || 0),
       durationSeconds: Number(r.durationSeconds),
       xpEarned: Number(r.xpEarned),
       createdAt: r.createdAt,
@@ -653,6 +661,7 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
     }
     const {
       examSize,
+      examType,
       totalScore,
       totalQuestions,
       grammarScore,
@@ -661,6 +670,10 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
       verbsTotal,
       vocabScore,
       vocabTotal,
+      readingScore,
+      readingTotal,
+      listeningScore,
+      listeningTotal,
       durationSeconds,
     } = req.body || {};
 
@@ -672,19 +685,24 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
 
     const insertRes = await db.execute({
       sql: `INSERT INTO exam_attempts (
-              profile_id, exam_size, total_score, total_questions, percentage, passed,
+              profile_id, exam_size, exam_type, total_score, total_questions, percentage, passed,
               grammar_score, grammar_total, verbs_score, verbs_total, vocab_score, vocab_total,
+              reading_score, reading_total, listening_score, listening_total,
               duration_seconds, xp_earned
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING id, exam_size AS examSize, total_score AS totalScore, total_questions AS totalQuestions,
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id, exam_size AS examSize, exam_type AS examType,
+                      total_score AS totalScore, total_questions AS totalQuestions,
                       percentage, passed, grammar_score AS grammarScore, grammar_total AS grammarTotal,
                       verbs_score AS verbsScore, verbs_total AS verbsTotal,
                       vocab_score AS vocabScore, vocab_total AS vocabTotal,
+                      reading_score AS readingScore, reading_total AS readingTotal,
+                      listening_score AS listeningScore, listening_total AS listeningTotal,
                       duration_seconds AS durationSeconds, xp_earned AS xpEarned, created_at AS createdAt`,
       args: [
         profileId,
         Number(examSize) || safeTotal,
+        typeof examType === 'string' && examType.trim() ? examType.trim().slice(0, 40) : 'integral',
         safeScore,
         safeTotal,
         percentage,
@@ -695,6 +713,10 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
         Number(verbsTotal) || 0,
         Number(vocabScore) || 0,
         Number(vocabTotal) || 0,
+        Number(readingScore) || 0,
+        Number(readingTotal) || 0,
+        Number(listeningScore) || 0,
+        Number(listeningTotal) || 0,
         Math.max(0, Number(durationSeconds) || 0),
         xpEarned,
       ],
@@ -706,6 +728,7 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
       attempt: {
         id: Number(a.id),
         examSize: Number(a.examSize),
+        examType: a.examType || 'integral',
         totalScore: Number(a.totalScore),
         totalQuestions: Number(a.totalQuestions),
         percentage: Number(a.percentage),
@@ -716,6 +739,10 @@ app.post('/api/profiles/:id/exams', requireAuth, async (req, res) => {
         verbsTotal: Number(a.verbsTotal),
         vocabScore: Number(a.vocabScore),
         vocabTotal: Number(a.vocabTotal),
+        readingScore: Number(a.readingScore || 0),
+        readingTotal: Number(a.readingTotal || 0),
+        listeningScore: Number(a.listeningScore || 0),
+        listeningTotal: Number(a.listeningTotal || 0),
         durationSeconds: Number(a.durationSeconds),
         xpEarned: Number(a.xpEarned),
         createdAt: a.createdAt,
